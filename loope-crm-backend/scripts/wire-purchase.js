@@ -1,0 +1,13 @@
+const fs = require('node:fs');
+let file = '../loope-crm-frontend/layouts/default.vue', value = fs.readFileSync(file, 'utf8');
+value = value.replace("auth.canAccessMenu('pocs')\" class=", "auth.canAccessMenu('pocs') || auth.canAccessMenu('purchases')\" class=");
+value = value.replace('<!-- Operations Group -->', '<!-- Operations Group -->');
+value = value.replace('<NuxtLink v-if="auth.canAccessMenu(\'pocs\')"', `<NuxtLink v-if="auth.canAccessMenu('purchases')" to="/purchases" class="nav-link" active-class="active" @click="closeSidebarOnMobile"><span class="w-5 text-center" aria-hidden="true">↙</span><span>Purchases</span></NuxtLink>\n          <NuxtLink v-if="auth.canAccessMenu('pocs')"`);
+value = value.replace("if (path.startsWith('/pocs'))", "if (path.startsWith('/purchases')) return 'Purchase Management';\n  if (path.startsWith('/pocs'))"); fs.writeFileSync(file, value);
+file = '../loope-crm-frontend/pages/orders/[id].vue'; value = fs.readFileSync(file, 'utf8');
+value = value.replace('<PocsCreateButton source-type="SALES_ORDER"', `<NuxtLink v-if="useAuthStore().hasPermission('purchases', 'create')" :to="{ path: '/purchases/new', query: { salesOrderId: ordersStore.currentOrder.id } }"><UiButton variant="secondary">Create Purchase Order</UiButton></NuxtLink>\n        <PocsCreateButton source-type="SALES_ORDER"`); fs.writeFileSync(file, value);
+let backup = fs.readFileSync('scripts/backup-poc-local.js', 'utf8').replaceAll('poc-', 'purchase-');
+backup = backup.replace("fs.copyFileSync('prisma/schema.prisma'", "fs.copyFileSync('.local/purchase-before.prisma'");
+fs.writeFileSync('scripts/backup-purchase-local.js', backup);
+let maintenance = fs.readFileSync('scripts/poc-local-maintenance.js', 'utf8').replaceAll('poc-', 'purchase-').replaceAll('POC', 'Purchase').replaceAll('20261023000000_poc', '20261104000000_purchase');
+fs.writeFileSync('scripts/purchase-local-maintenance.js', maintenance);

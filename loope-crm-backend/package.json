@@ -1,0 +1,48 @@
+{
+  "name": "loope-crm-backend",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "dev": "nodemon server.js",
+    "start": "node server.js",
+    "db:generate": "prisma generate",
+    "db:validate": "prisma validate",
+    "db:init": "node scripts/database.js init",
+    "db:check": "node scripts/database.js check",
+    "db:lead-preflight": "node scripts/lead-foundation-preflight.js",
+    "db:deploy": "node scripts/lead-foundation-preflight.js --deploy",
+    "db:bootstrap-admin": "node scripts/bootstrap-admin.js",
+    "local:start": "node scripts/local-test.js start",
+    "local:stop": "node scripts/local-test.js stop",
+    "test": "node --test --test-concurrency=1 test/*.test.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@prisma/client": "^5.22.0",
+    "axios": "^1.15.0",
+    "bcryptjs": "^3.0.3",
+    "cors": "^2.8.6",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
+    "express-validator": "^7.3.2",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.3",
+    "morgan": "^1.10.1",
+    "multer": "^2.4.0",
+    "pdfkit": "^0.20.2",
+    "prisma": "^5.22.0",
+    "socket.io": "^4.8.3",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.14"
+  },
+  "prisma": {
+    "seed": "node prisma/seed.js"
+  }
+}

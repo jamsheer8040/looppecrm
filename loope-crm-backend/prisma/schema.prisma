@@ -1,0 +1,1559 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+model activity {
+  id          String        @id @default(cuid())
+  leadId      String
+  userId      String
+  type        activity_type @default(NOTE)
+  title       String
+  description String?       @db.Text
+  scheduledAt DateTime?
+  completedAt DateTime?
+  createdAt   DateTime      @default(now())
+  lead        lead          @relation(fields: [leadId], references: [id], map: "Activity_leadId_fkey")
+  user        user          @relation(fields: [userId], references: [id], map: "Activity_userId_fkey")
+
+  @@index([leadId], map: "Activity_leadId_fkey")
+  @@index([userId], map: "Activity_userId_fkey")
+}
+
+model chatmessage {
+  id         String                @id @default(cuid())
+  threadId   String
+  direction  chatmessage_direction
+  messageId  String                @unique(map: "ChatMessage_messageId_key")
+  content    String?               @db.Text
+  mediaUrl   String?               @db.Text
+  status     chatmessage_status    @default(SENT)
+  sentAt     DateTime              @default(now())
+  createdAt  DateTime              @default(now())
+  chatthread chatthread            @relation(fields: [threadId], references: [id], map: "ChatMessage_threadId_fkey")
+
+  @@index([threadId], map: "ChatMessage_threadId_fkey")
+}
+
+model chatthread {
+  id            String        @id @default(cuid())
+  leadId        String        @unique(map: "ChatThread_leadId_key")
+  phone         String        @unique(map: "ChatThread_phone_key")
+  lastMessageAt DateTime      @default(now())
+  isActive      Boolean       @default(true)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  branchId      String        @default("branch_default")
+  chatmessage   chatmessage[]
+  branch        branch        @relation(fields: [branchId], references: [id], map: "ChatThread_branchId_fkey")
+  lead          lead          @relation(fields: [leadId], references: [id], map: "ChatThread_leadId_fkey")
+  tickets       ticket[]
+
+  @@index([branchId], map: "ChatThread_branchId_fkey")
+}
+
+model customer {
+  id               String             @id @default(cuid())
+  leadId           String             @unique(map: "Customer_leadId_key")
+  name             String
+  email            String?
+  phone            String?
+  company          String?
+  country          String?
+  shippingAddress  String?            @db.Text
+  paymentTerms     String?            @default("Net 30")
+  creditLimit      Decimal            @default(0.00) @db.Decimal(15, 2)
+  accountManagerId String?
+  status           customer_status    @default(UNAPPROVED)
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  branchId         String             @default("branch_default")
+  accountManager   user?              @relation("CustomerAccountManager", fields: [accountManagerId], references: [id])
+  branch           branch             @relation(fields: [branchId], references: [id], map: "Customer_branchId_fkey")
+  lead             lead               @relation(fields: [leadId], references: [id], map: "Customer_leadId_fkey")
+  salesorder       salesorder[]
+  customerdocument customerdocument[]
+  pocs             poc[]
+  tickets             ticket[]
+  amcContracts        amccontract[]
+  portalContacts      portalcontact[]
+  linkedLeads         lead[]             @relation("LeadLinkedCustomer")
+
+  @@index([branchId], map: "Customer_branchId_fkey")
+  @@index([accountManagerId], map: "Customer_accountManagerId_fkey")
+}
+
+model customerdocument {
+  id         String    @id @default(cuid())
+  customerId String
+  title      String
+  fileUrl    String    @db.Text
+  fileType   String?
+  expiryDate DateTime?
+  status     String    @default("ACTIVE")
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  customer   customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+}
+
+model deal {
+  id                String        @id @default(cuid())
+  title             String
+  leadId            String
+  ownerId           String
+  stageId           String
+  value             Decimal       @default(0.00) @db.Decimal(15, 2)
+  currency          String        @default("USD")
+  probability       Int           @default(0)
+  status            deal_status   @default(OPEN)
+  expectedCloseDate DateTime?
+  notes             String?       @db.Text
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  branchId          String        @default("branch_default")
+  branch            branch        @relation(fields: [branchId], references: [id], map: "Deal_branchId_fkey")
+  lead              lead          @relation(fields: [leadId], references: [id], map: "Deal_leadId_fkey")
+  owner             user          @relation(fields: [ownerId], references: [id], map: "Deal_ownerId_fkey")
+  stage             pipelinestage @relation(fields: [stageId], references: [id], map: "Deal_stageId_fkey")
+  quote             quote[]
+  salesorder        salesorder[]
+  task              task[]
+  tickets           ticket[]
+
+  @@index([leadId], map: "Deal_leadId_fkey")
+  @@index([ownerId], map: "Deal_ownerId_fkey")
+  @@index([stageId], map: "Deal_stageId_fkey")
+  @@index([branchId], map: "Deal_branchId_fkey")
+  @@index([branchId, createdAt])
+}
+
+model executionstage {
+  id           String                @id @default(cuid())
+  salesOrderId String
+  name         String
+  order        Int
+  status       executionstage_status @default(PENDING)
+  assignedToId String?
+  notes        String?               @db.Text
+  startedAt    DateTime?
+  completedAt  DateTime?
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+  user         user?                 @relation(fields: [assignedToId], references: [id], map: "ExecutionStage_assignedToId_fkey")
+  salesorder   salesorder            @relation(fields: [salesOrderId], references: [id], map: "ExecutionStage_salesOrderId_fkey")
+
+  @@index([assignedToId], map: "ExecutionStage_assignedToId_fkey")
+  @@index([salesOrderId], map: "ExecutionStage_salesOrderId_fkey")
+}
+
+model lead {
+  id              String     @id @default(cuid())
+  leadType        lead_type?
+  normalizedPhone String?    @db.VarChar(20)
+  createdById     String?
+  createdBy       user?      @relation("LeadCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  firstName       String?
+  lastName        String?
+  email           String?
+  phone           String?
+  company         String
+  subject         String?    @db.VarChar(150)
+  urgency         String     @default("NORMAL") @db.VarChar(20)
+
+  industry         String?
+  country          String?
+  city             String?
+  brandId          String?
+  brand            productbrand? @relation(fields: [brandId], references: [id])
+  source           String        @default("MANUAL") @db.VarChar(80)
+  linkedCustomerId String?
+  linkedCustomer   customer?     @relation("LeadLinkedCustomer", fields: [linkedCustomerId], references: [id], onDelete: SetNull)
+  parentLeadId     String?
+  parentLead       lead?         @relation("LeadParent", fields: [parentLeadId], references: [id], onDelete: SetNull)
+  childLeads       lead[]        @relation("LeadParent")
+
+  status              lead_status         @default(NEW)
+  nextFollowUpDate    DateTime?           @db.Date
+  followUpScheduledAt DateTime?
+  scheduleRevision    Int                 @default(0)
+  revision            Int                 @default(0)
+  closureReason       String?             @db.Text
+  convertedAt         DateTime?
+  convertedOrderId    String?
+  statusHistory       leadstatushistory[]
+  followUps           leadfollowup[]
+  score               Int                 @default(0)
+  notes               String?             @db.Text
+  assignedToId        String?
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  branchId            String              @default("branch_default")
+  activities          activity[]
+  chatthread          chatthread?
+  customer            customer?
+  deal                deal[]
+  assignedTo          user?               @relation("LeadAssignee", fields: [assignedToId], references: [id], map: "Lead_assignedToId_fkey")
+  branch              branch              @relation(fields: [branchId], references: [id], map: "Lead_branchId_fkey")
+  quotes              quote[]
+  pocs                poc[]
+  tickets             ticket[]
+
+  @@unique([branchId, normalizedPhone])
+  @@index([assignedToId], map: "Lead_assignedToId_fkey")
+  @@index([branchId], map: "Lead_branchId_fkey")
+  @@index([branchId, createdAt])
+  @@index([createdById])
+  @@index([branchId, status, nextFollowUpDate])
+  @@index([branchId, convertedAt])
+  @@index([linkedCustomerId])
+  @@index([parentLeadId])
+}
+
+model leadstatushistory {
+  id         String       @id @default(cuid())
+  leadId     String
+  fromStatus lead_status?
+  toStatus   lead_status
+  actorId    String?
+  actor      user?        @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  source     String       @db.VarChar(40)
+  reason     String?      @db.Text
+  createdAt  DateTime     @default(now())
+  lead       lead         @relation(fields: [leadId], references: [id], onDelete: Restrict)
+
+  @@index([leadId, createdAt])
+  @@index([actorId])
+}
+
+model leadfollowup {
+  id             String   @id @default(cuid())
+  leadId         String
+  channel        String   @db.VarChar(20)
+  occurredAt     DateTime
+  notes          String   @db.Text
+  actorId        String?
+  actor          user?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  idempotencyKey String   @db.VarChar(80)
+  fingerprint    String   @db.VarChar(64)
+  storageName    String?  @db.VarChar(80)
+  attachmentName String?  @db.VarChar(200)
+  attachmentMime String?  @db.VarChar(100)
+  attachmentSize Int?
+  result         Json
+  createdAt      DateTime @default(now())
+  lead           lead     @relation(fields: [leadId], references: [id], onDelete: Restrict)
+
+  @@unique([leadId, idempotencyKey])
+  @@index([leadId, occurredAt])
+  @@index([actorId])
+}
+
+model notification {
+  id            String   @id @default(cuid())
+  userId        String
+  title         String
+  message       String   @db.Text
+  type          String
+  isRead        Boolean  @default(false)
+  referenceId   String?
+  referenceType String?
+  createdAt     DateTime @default(now())
+  user          user     @relation(fields: [userId], references: [id], map: "Notification_userId_fkey")
+
+  @@index([userId], map: "Notification_userId_fkey")
+}
+
+model orderitem {
+  id           String     @id @default(cuid())
+  salesOrderId String
+  productName  String
+  description  String?    @db.Text
+  quantity     Int        @default(1)
+  unitPrice    Decimal    @default(0.00) @db.Decimal(15, 2)
+  totalPrice   Decimal    @default(0.00) @db.Decimal(15, 2)
+  salesorder   salesorder @relation(fields: [salesOrderId], references: [id], map: "OrderItem_salesOrderId_fkey")
+
+  @@index([salesOrderId], map: "OrderItem_salesOrderId_fkey")
+}
+
+model pipeline {
+  id        String          @id @default(cuid())
+  name      String
+  isDefault Boolean         @default(false)
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+  stages    pipelinestage[]
+}
+
+model pipelinestage {
+  id          String    @id @default(cuid())
+  name        String
+  order       Int
+  probability Int       @default(0)
+  color       String?
+  isDefault   Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  pipelineId  String?
+  branchId    String    @default("branch_default")
+  deal        deal[]
+  branch      branch    @relation(fields: [branchId], references: [id], map: "PipelineStage_branchId_fkey")
+  pipeline    pipeline? @relation(fields: [pipelineId], references: [id], map: "PipelineStage_pipelineId_fkey")
+
+  @@index([pipelineId], map: "PipelineStage_pipelineId_fkey")
+  @@index([branchId], map: "PipelineStage_branchId_fkey")
+}
+
+model quote {
+  id               String         @id @default(cuid())
+  quoteNumber      String         @unique(map: "Quote_quoteNumber_key")
+  dealId           String?
+  leadId           String
+  createdById      String
+  approvedById     String?
+  status           quote_status   @default(DRAFT)
+  totalAmount      Decimal        @default(0.00) @db.Decimal(15, 2)
+  discountPercent  Decimal        @default(0.00) @db.Decimal(5, 2)
+  requiresApproval Boolean        @default(false)
+  validUntil       DateTime?
+  notes            String?        @db.Text
+  termsConfig      Json?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  mode             QuoteMode      @default(SIMPLE)
+  branchId         String         @default("branch_default")
+  orderedAt        DateTime?
+  sentAt           DateTime?
+  sentById         String?
+  sentBy           user?          @relation("QuoteSender", fields: [sentById], references: [id], onDelete: SetNull)
+  events           quoteevent[]
+  approvedBy       user?          @relation("quote_approvedByIdTouser", fields: [approvedById], references: [id], map: "Quote_approvedById_fkey")
+  branch           branch         @relation(fields: [branchId], references: [id], map: "Quote_branchId_fkey")
+  createdBy        user           @relation("quote_createdByIdTouser", fields: [createdById], references: [id], map: "Quote_createdById_fkey")
+  deal             deal?          @relation(fields: [dealId], references: [id], map: "Quote_dealId_fkey")
+  lead             lead           @relation(fields: [leadId], references: [id])
+  items            quoteitem[]
+  sections         quotesection[]
+  salesorder       salesorder[]
+  supplierPriceQuotes supplierpricequote[]
+
+  @@index([approvedById], map: "Quote_approvedById_fkey")
+  @@index([createdById], map: "Quote_createdById_fkey")
+  @@index([dealId], map: "Quote_dealId_fkey")
+  @@index([leadId])
+  @@index([branchId], map: "Quote_branchId_fkey")
+  @@index([sentById])
+}
+
+/// Append-only quotation sharing history. Marking Sent records staff sharing, not delivery.
+model quoteevent {
+  id         String   @id @default(cuid())
+  quoteId    String
+  type       String   @db.VarChar(30)
+  channel    String?  @db.VarChar(20)
+  note       String?  @db.Text
+  requestKey String?  @db.VarChar(80)
+  actorId    String?
+  createdAt  DateTime @default(now())
+  quote      quote    @relation(fields: [quoteId], references: [id], onDelete: Restrict)
+  actor      user?    @relation("QuoteEventActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@unique([quoteId, requestKey])
+  @@index([quoteId, createdAt])
+  @@index([actorId])
+}
+
+model quoteitem {
+  id                 String        @id @default(cuid())
+  quoteId            String?
+  productName        String
+  description        String?       @db.Text
+  quantity           Int           @default(1)
+  unitCost           Decimal       @default(0.00) @db.Decimal(15, 2)
+  unitPrice          Decimal       @default(0.00) @db.Decimal(15, 2)
+  discountPercent    Decimal       @default(0.00) @db.Decimal(5, 2)
+  totalPrice         Decimal       @default(0.00) @db.Decimal(15, 2)
+  margin             Decimal       @default(0.00) @db.Decimal(15, 2)
+  createdAt          DateTime      @default(now())
+  order              Int           @default(0)
+  sectionId          String?
+  costSource         String?       @db.VarChar(20)
+  supplierId         String?
+  supplierQuoteDate  DateTime?     @db.Date
+  supplierQuoteRef   String?       @db.VarChar(200)
+  supplierQuoteNotes String?       @db.Text
+  quote              quote?        @relation(fields: [quoteId], references: [id], map: "QuoteItem_quoteId_fkey")
+  section            quotesection? @relation(fields: [sectionId], references: [id], map: "QuoteItem_sectionId_fkey")
+  supplier           supplier?     @relation(fields: [supplierId], references: [id], onDelete: SetNull, map: "QuoteItem_supplierId_fkey")
+
+  @@index([quoteId], map: "QuoteItem_quoteId_fkey")
+  @@index([sectionId], map: "QuoteItem_sectionId_fkey")
+  @@index([supplierId], map: "QuoteItem_supplierId_fkey")
+}
+
+model quotesection {
+  id           String             @id @default(cuid())
+  quoteId      String
+  title        String
+  order        Int                @default(0)
+  pricingMode  SectionPricingMode @default(PER_ITEM)
+  groupPrice   Decimal?           @db.Decimal(10, 2)
+  showSubtotal Boolean            @default(true)
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+  items        quoteitem[]
+  quote        quote              @relation(fields: [quoteId], references: [id], onDelete: Cascade, map: "QuoteSection_quoteId_fkey")
+
+  @@index([quoteId], map: "QuoteSection_quoteId_fkey")
+}
+
+model salesorder {
+  purchases purchaseorder[]
+  id              String            @id @default(cuid())
+  orderNumber     String            @unique(map: "SalesOrder_orderNumber_key")
+  quoteId         String?
+  dealId          String?
+  customerId      String
+  status          salesorder_status @default(NEW)
+  totalAmount     Decimal           @default(0.00) @db.Decimal(15, 2)
+  notes           String?           @db.Text
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  branchId        String            @default("branch_default")
+  executionStages executionstage[]
+  items           orderitem[]
+  branch          branch            @relation(fields: [branchId], references: [id], map: "SalesOrder_branchId_fkey")
+  customer        customer          @relation(fields: [customerId], references: [id], map: "SalesOrder_customerId_fkey")
+  deal            deal?             @relation(fields: [dealId], references: [id], map: "SalesOrder_dealId_fkey")
+  quote           quote?            @relation(fields: [quoteId], references: [id], map: "SalesOrder_quoteId_fkey")
+  task            task[]
+  tickets      ticket[]
+  amcAssets    amccontractasset[]
+
+  @@index([customerId], map: "SalesOrder_customerId_fkey")
+  @@index([dealId], map: "SalesOrder_dealId_fkey")
+  @@index([quoteId], map: "SalesOrder_quoteId_fkey")
+  @@index([branchId], map: "SalesOrder_branchId_fkey")
+  @@index([branchId, createdAt])
+}
+
+model task {
+  id           String        @id @default(cuid())
+  title        String
+  description  String?       @db.Text
+  salesOrderId String?
+  dealId       String?
+  assignedToId String
+  status       task_status   @default(TODO)
+  priority     task_priority @default(MEDIUM)
+  dueDate      DateTime?
+  completedAt  DateTime?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  branchId     String        @default("branch_default")
+  assignedTo   user          @relation(fields: [assignedToId], references: [id], map: "Task_assignedToId_fkey")
+  branch       branch        @relation(fields: [branchId], references: [id], map: "Task_branchId_fkey")
+  deal         deal?         @relation(fields: [dealId], references: [id], map: "Task_dealId_fkey")
+  salesorder   salesorder?   @relation(fields: [salesOrderId], references: [id], map: "Task_salesOrderId_fkey")
+
+  @@index([assignedToId], map: "Task_assignedToId_fkey")
+  @@index([dealId], map: "Task_dealId_fkey")
+  @@index([salesOrderId], map: "Task_salesOrderId_fkey")
+  @@index([branchId], map: "Task_branchId_fkey")
+}
+
+model branch {
+  suppliers supplier[]
+  purchases purchaseorder[]
+  id                      String                   @id @default(cuid())
+  name                    String
+  code                    String                   @unique
+  color                   String
+  isActive                Boolean                  @default(true)
+  createdAt               DateTime                 @default(now())
+  updatedAt               DateTime                 @updatedAt
+  chatthreads             chatthread[]
+  customers               customer[]
+  deals                   deal[]
+  leads                   lead[]
+  pipelinestages          pipelinestage[]
+  executionstagetemplates executionstagetemplate[]
+  quotes                  quote[]
+  salesorders             salesorder[]
+  tasks                   task[]
+  users                   user[]
+  userBranches            userbranch[]
+  products                product[]
+  pocs                    poc[]
+  tickets                 ticket[]
+  amcContracts            amccontract[]
+  starEntries             starentry[]
+  supplierPriceQuotes     supplierpricequote[]
+}
+
+model userbranch {
+  id        String   @id @default(cuid())
+  userId    String
+  branchId  String
+  createdAt DateTime @default(now())
+  user      user     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branch    branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, branchId])
+  @@index([userId])
+  @@index([branchId])
+}
+
+model executionstagetemplate {
+  id        String   @id @default(cuid())
+  name      String
+  order     Int
+  branchId  String   @default("branch_default")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  branch    branch   @relation(fields: [branchId], references: [id], map: "ExecutionStageTemplate_branchId_fkey")
+
+  @@index([branchId], map: "ExecutionStageTemplate_branchId_fkey")
+}
+
+model product {
+  purchaseItems purchaseitem[]
+  id          String           @id @default(cuid())
+  name        String
+  description String?          @db.Text
+  sku         String?          @unique
+  unitPrice   Decimal          @default(0.00) @db.Decimal(15, 2)
+  unitCost    Decimal          @default(0.00) @db.Decimal(15, 2)
+  categoryId  String?
+  category    productcategory? @relation(fields: [categoryId], references: [id])
+  brandId     String?
+  brand       productbrand?    @relation(fields: [brandId], references: [id])
+  isActive    Boolean          @default(true)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  branchId    String           @default("branch_default")
+  branch      branch           @relation(fields: [branchId], references: [id], map: "Product_branchId_fkey")
+  tickets   ticket[]
+  amcAssets amccontractasset[]
+  warrantyMonths Int?
+  ticketParts ticketpart[]
+
+  @@index([branchId], map: "Product_branchId_fkey")
+  @@index([categoryId], map: "Product_categoryId_fkey")
+  @@index([brandId], map: "Product_brandId_fkey")
+}
+
+model productcategory {
+  id        String    @id @default(cuid())
+  name      String    @unique
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  products  product[]
+}
+
+model productbrand {
+  id        String    @id @default(cuid())
+  name      String    @unique
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  products  product[]
+  leads     lead[]
+  pocs      poc[]
+}
+
+model user {
+  purchasesCreated purchaseorder[] @relation("PurchaseCreator")
+  purchaseEvents purchaseevent[]
+  purchaseReceipts goodsreceipt[]
+  id                             String              @id @default(cuid())
+  email                          String              @unique(map: "User_email_key")
+  passwordHash                   String
+  name                           String
+  role                           user_role           @default(AGENT)
+  phone                          String?
+  target                         Decimal             @default(0.00) @db.Decimal(15, 2)
+  homeAddress                    String?             @db.Text
+  homeEmail                      String?
+  avatar                         String?             @db.Text
+  customPermissions              String?             @db.Text
+  isActive                       Boolean             @default(true)
+  createdAt                      DateTime            @default(now())
+  updatedAt                      DateTime            @updatedAt
+  branchId                       String?
+  allowedBranches                userbranch[]
+  activity                       activity[]
+  deal                           deal[]
+  executionstage                 executionstage[]
+  lead                           lead[]              @relation("LeadAssignee")
+  createdLeads                   lead[]              @relation("LeadCreator")
+  leadStatusHistory              leadstatushistory[]
+  leadFollowUps                  leadfollowup[]
+  notification                   notification[]
+  quote_quote_approvedByIdTouser quote[]             @relation("quote_approvedByIdTouser")
+  quote_quote_createdByIdTouser  quote[]             @relation("quote_createdByIdTouser")
+  quotesSent                     quote[]             @relation("QuoteSender")
+  quoteEvents                    quoteevent[]        @relation("QuoteEventActor")
+  oauthGrants                    oauthgrant[]
+  oauthCodes                     oauthcode[]
+  task                           task[]
+  managedCustomers               customer[]          @relation("CustomerAccountManager")
+  documents                      userdocument[]
+  branch                         branch?             @relation(fields: [branchId], references: [id], map: "User_branchId_fkey")
+  assignedPocs                   poc[]               @relation("PocAssignee")
+  createdPocs                    poc[]               @relation("PocCreator")
+  pocEvents                      pocevent[]
+  pocReminders                   pocreminder[]
+  assignedTickets                ticket[]            @relation("TicketAssignee")
+  createdTickets                 ticket[]            @relation("TicketCreator")
+  ticketComments                 ticketcomment[]
+  ticketEvents                   ticketevent[]
+  cannedReplies                  cannedreply[]
+  ownedContracts                 amccontract[]       @relation("ContractOwner")
+  engineerContracts              amccontract[]       @relation("ContractEngineer")
+  createdContracts               amccontract[]       @relation("ContractCreator")
+  contractEvents                 amcevent[]
+  companyName                    String?             @db.VarChar(150)
+  ticketVisits                   ticketvisit[]       @relation("VisitEngineer")
+  createdVisits                  ticketvisit[]       @relation("VisitCreator")
+  ticketParts                    ticketpart[]
+  ticketFiles                    ticketattachment[]
+  contractAccess                 amccontractengineer[]
+  invitedPortalContacts          portalcontact[]
+  serviceRules                   servicerule[]
+  starEntries                    starentry[]         @relation("StarRecipient")
+  starsAwarded                   starentry[]         @relation("StarAwarder")
+  finalizedQuarters              incentivequarter[]
+  supplierPriceQuotes            supplierpricequote[] @relation("SupplierPriceQuoteCreator")
+
+  @@index([branchId], map: "User_branchId_fkey")
+}
+
+model userdocument {
+  id         String    @id @default(cuid())
+  userId     String
+  title      String
+  fileUrl    String    @db.Text
+  fileType   String?
+  expiryDate DateTime?
+  status     String    @default("ACTIVE")
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  user       user      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model roleprivilege {
+  id          String    @id @default(cuid())
+  role        user_role @unique
+  permissions String    @db.Text
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+}
+
+model settings {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     String   @db.Text
+  updatedAt DateTime @updatedAt
+}
+
+enum chatmessage_direction {
+  INBOUND
+  OUTBOUND
+}
+
+enum activity_type {
+  CALL
+  EMAIL
+  NOTE
+  MEETING
+}
+
+enum executionstage_status {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  SKIPPED
+}
+
+enum quote_status {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  ACCEPTED
+  EXPIRED
+}
+
+enum QuoteMode {
+  SIMPLE
+  SECTIONED
+}
+
+enum SectionPricingMode {
+  PER_ITEM
+  GROUP_PRICE
+}
+
+enum salesorder_status {
+  NEW
+  PROCESSING
+  QUALITY_CHECK
+  SHIPPING
+  DELIVERED
+  COMPLETED
+  CANCELLED
+}
+
+enum chatmessage_status {
+  SENT
+  DELIVERED
+  READ
+  FAILED
+}
+
+enum task_status {
+  TODO
+  IN_PROGRESS
+  DONE
+}
+
+enum task_priority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum deal_status {
+  OPEN
+  WON
+  LOST
+}
+
+enum lead_type {
+  COMPANY
+  PERSON
+}
+
+enum lead_status {
+  NEW
+  CONTACTED
+  QUALIFIED
+  FOLLOW_UP
+  LOST
+  ARCHIVED
+}
+
+enum user_role {
+  SUPER
+  ADMIN
+  MANAGER
+  AGENT
+  ENGINEER
+  EXTERNAL_ENGINEER
+}
+
+enum customer_status {
+  UNAPPROVED
+  APPROVED
+}
+
+model poc {
+  id                     String        @id @default(cuid())
+  title                  String        @db.VarChar(200)
+  description            String?       @db.Text
+  branchId               String
+  leadId                 String
+  customerId             String?
+  brandId                String
+  assignedToId           String
+  createdById            String
+  sourceType             String?       @db.VarChar(20)
+  sourceId               String?
+  sourceLabel            String?
+  plannedStartDate       DateTime      @db.Date
+  plannedEndDate         DateTime      @db.Date
+  startedAt              DateTime?
+  completedAt            DateTime?
+  status                 PocStatus     @default(PLANNED)
+  customerFeedback       String?       @db.Text
+  closingProbability     Int?
+  expectedClosingDate    DateTime?     @db.Date
+  closingDateUnspecified Boolean       @default(false)
+  revision               Int           @default(0)
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+  branch                 branch        @relation(fields: [branchId], references: [id])
+  lead                   lead          @relation(fields: [leadId], references: [id])
+  customer               customer?     @relation(fields: [customerId], references: [id])
+  vendor                 productbrand  @relation(fields: [brandId], references: [id])
+  assignedTo             user          @relation("PocAssignee", fields: [assignedToId], references: [id])
+  createdBy              user          @relation("PocCreator", fields: [createdById], references: [id])
+  events                 pocevent[]
+  reminders              pocreminder[]
+  tickets                ticket[]
+
+  @@index([branchId, status, plannedEndDate])
+  @@index([assignedToId])
+  @@index([leadId])
+  @@index([customerId])
+  @@index([brandId])
+  @@index([createdById])
+}
+
+model pocevent {
+  id         String   @id @default(cuid())
+  pocId      String
+  actorId    String
+  kind       String   @db.VarChar(20)
+  message    String   @db.Text
+  requestKey String?  @db.VarChar(80)
+  createdAt  DateTime @default(now())
+  poc        poc      @relation(fields: [pocId], references: [id])
+  actor      user     @relation(fields: [actorId], references: [id])
+
+  @@unique([pocId, requestKey])
+  @@index([actorId])
+  @@index([pocId, createdAt])
+}
+
+model pocreminder {
+  id          String   @id @default(cuid())
+  pocId       String
+  recipientId String
+  endDate     DateTime @db.Date
+  kind        String   @db.VarChar(20)
+  createdAt   DateTime @default(now())
+  poc         poc      @relation(fields: [pocId], references: [id])
+  recipient   user     @relation(fields: [recipientId], references: [id])
+
+  @@unique([pocId, recipientId, endDate, kind])
+  @@index([recipientId])
+}
+
+enum PocStatus {
+  PLANNED
+  IN_PROGRESS
+  COMPLETED
+}
+
+model supplier {
+  id String @id @default(cuid())
+  branchId String
+  name String @db.VarChar(200)
+  contactName String? @db.VarChar(200)
+  email String? @db.VarChar(254)
+  phone String? @db.VarChar(50)
+  address String? @db.Text
+  isActive Boolean @default(true)
+  revision Int @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  branch branch @relation(fields: [branchId], references: [id])
+  purchases purchaseorder[]
+  quoteItems quoteitem[]
+  priceQuotes supplierpricequote[]
+  @@unique([branchId, name])
+}
+
+model supplierpricequote {
+  id                String    @id @default(cuid())
+  branchId          String
+  quoteId           String?
+  quoteNumber       String?   @db.VarChar(50)
+  productName       String    @db.VarChar(255)
+  unitCost          Decimal   @db.Decimal(15, 2)
+  currency          String    @default("AED") @db.VarChar(3)
+  costSource        String    @db.VarChar(20)
+  supplierId        String?
+  supplierName      String    @db.VarChar(200)
+  quoteReceivedDate DateTime  @db.Date
+  quoteRef          String?   @db.VarChar(200)
+  notes             String?   @db.Text
+  createdById       String?
+  createdAt         DateTime  @default(now())
+  branch            branch    @relation(fields: [branchId], references: [id], map: "SupplierPriceQuote_branchId_fkey")
+  quote             quote?    @relation(fields: [quoteId], references: [id], onDelete: Cascade, map: "SupplierPriceQuote_quoteId_fkey")
+  supplier          supplier? @relation(fields: [supplierId], references: [id], onDelete: SetNull, map: "SupplierPriceQuote_supplierId_fkey")
+  createdBy         user?     @relation("SupplierPriceQuoteCreator", fields: [createdById], references: [id], onDelete: SetNull, map: "SupplierPriceQuote_createdById_fkey")
+
+  @@index([branchId, quoteReceivedDate], map: "SupplierPriceQuote_branchId_date_idx")
+  @@index([branchId, costSource], map: "SupplierPriceQuote_branchId_source_idx")
+  @@index([supplierId], map: "SupplierPriceQuote_supplierId_idx")
+  @@index([quoteId], map: "SupplierPriceQuote_quoteId_idx")
+  @@index([productName], map: "SupplierPriceQuote_productName_idx")
+}
+model purchaseorder {
+  quoteRef String? @db.VarChar(200)
+  id String @id @default(cuid())
+  number String @unique @db.VarChar(50)
+  branchId String
+  supplierId String
+  supplierSnapshot String @db.Text
+  salesOrderId String?
+  createdById String
+  status String @default("DRAFT") @db.VarChar(30)
+  currency String @default("AED") @db.VarChar(3)
+  expectedDate DateTime @db.Date
+  notes String? @db.Text
+  subtotal Decimal @db.Decimal(15,2)
+  taxTotal Decimal @db.Decimal(15,2)
+  total Decimal @db.Decimal(15,2)
+  revision Int @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  branch branch @relation(fields: [branchId], references: [id])
+  supplier supplier @relation(fields: [supplierId], references: [id])
+  salesOrder salesorder? @relation(fields: [salesOrderId], references: [id])
+  createdBy user @relation("PurchaseCreator", fields: [createdById], references: [id])
+  items purchaseitem[]
+  events purchaseevent[]
+  receipts goodsreceipt[]
+  @@index([branchId, status])
+}
+model purchaseitem {
+  id String @id @default(cuid())
+  purchaseId String
+  productId String?
+  name String @db.VarChar(200)
+  quantity Int
+  received Int @default(0)
+  unitCost Decimal @db.Decimal(15,2)
+  taxRate Decimal @db.Decimal(5,2)
+  subtotal Decimal @db.Decimal(15,2)
+  taxTotal Decimal @db.Decimal(15,2)
+  total Decimal @db.Decimal(15,2)
+  position Int
+  purchase purchaseorder @relation(fields: [purchaseId], references: [id])
+  product product? @relation(fields: [productId], references: [id])
+  receiptItems goodsreceiptitem[]
+  @@index([purchaseId])
+}
+model goodsreceipt {
+  id String @id @default(cuid())
+  number String @unique @db.VarChar(50)
+  purchaseId String
+  receivedById String
+  receivedDate DateTime @db.Date
+  notes String? @db.Text
+  requestKey String @db.VarChar(80)
+  fingerprint String @db.VarChar(64)
+  createdAt DateTime @default(now())
+  purchase purchaseorder @relation(fields: [purchaseId], references: [id])
+  receivedBy user @relation(fields: [receivedById], references: [id])
+  items goodsreceiptitem[]
+  @@unique([purchaseId, requestKey])
+}
+model goodsreceiptitem {
+  id String @id @default(cuid())
+  receiptId String
+  purchaseItemId String
+  quantity Int
+  receipt goodsreceipt @relation(fields: [receiptId], references: [id])
+  purchaseItem purchaseitem @relation(fields: [purchaseItemId], references: [id])
+  @@unique([receiptId, purchaseItemId])
+  @@index([purchaseItemId])
+}
+model purchaseevent {
+  id String @id @default(cuid())
+  purchaseId String
+  actorId String
+  message String @db.Text
+  createdAt DateTime @default(now())
+  purchase purchaseorder @relation(fields: [purchaseId], references: [id])
+  actor user @relation(fields: [actorId], references: [id])
+  @@index([purchaseId])
+}
+
+/// OAuth clients allowed to request read-only CRM access (Claude, registered dynamically or by metadata document).
+model oauthclient {
+  id           String       @id @db.VarChar(255)
+  name         String       @db.VarChar(200)
+  kind         String       @db.VarChar(10)
+  redirectUris Json
+  fetchedAt    DateTime     @default(now())
+  createdAt    DateTime     @default(now())
+  grants       oauthgrant[]
+}
+
+/// Single-use authorization codes (stored hashed, PKCE S256 required).
+model oauthcode {
+  codeHash      String    @id @db.VarChar(64)
+  clientId      String    @db.VarChar(255)
+  userId        String
+  redirectUri   String    @db.VarChar(500)
+  codeChallenge String    @db.VarChar(128)
+  scope         String    @db.VarChar(200)
+  expiresAt     DateTime
+  usedAt        DateTime?
+  createdAt     DateTime  @default(now())
+  user          user      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+/// One approved Claude connection for one CRM user. Revoking it invalidates all of its tokens.
+model oauthgrant {
+  id         String       @id @default(cuid())
+  userId     String
+  clientId   String       @db.VarChar(255)
+  scope      String       @db.VarChar(200)
+  createdAt  DateTime     @default(now())
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+  user       user         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  client     oauthclient  @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  tokens     oauthtoken[]
+
+  @@index([userId, revokedAt])
+  @@index([clientId])
+}
+
+/// Access and refresh tokens, stored only as SHA-256 hashes. Refresh tokens rotate on use.
+model oauthtoken {
+  tokenHash String     @id @db.VarChar(64)
+  grantId   String
+  type      String     @db.VarChar(10)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime   @default(now())
+  grant     oauthgrant @relation(fields: [grantId], references: [id], onDelete: Cascade)
+
+  @@index([grantId])
+  @@index([expiresAt])
+}
+
+// ─── Service: tickets (docs/TICKET-MANAGEMENT-PLAN.md, phase 1) ───────────────
+model ticket {
+  id                 String          @id @default(cuid())
+  ticketNumber       String          @unique @db.VarChar(30)
+  type               ticket_type
+  category           String?         @db.VarChar(100)
+  title              String          @db.VarChar(200)
+  description        String?         @db.Text
+  priority           ticket_priority @default(MEDIUM)
+  status             ticket_status   @default(NEW)
+  source             ticket_source   @default(INTERNAL)
+  branchId           String
+  customerId         String?
+  leadId             String?
+  dealId             String?
+  salesOrderId       String?
+  pocId              String?
+  contractId         String?
+  contractAssetId    String?
+  productId          String?
+  serialNumber       String?         @db.VarChar(100)
+  siteAddress        String?         @db.Text
+  contactName        String?         @db.VarChar(150)
+  contactPhone       String?         @db.VarChar(50)
+  contactEmail       String?         @db.VarChar(150)
+  assignedToId       String?
+  createdById        String
+  parentTicketId     String?
+  scheduledAt        DateTime?
+  responseDueAt      DateTime?
+  resolutionDueAt    DateTime?
+  resolutionWarnAt   DateTime?
+  firstRespondedAt   DateTime?
+  resolvedAt         DateTime?
+  closedAt           DateTime?
+  cancelledAt        DateTime?
+  holdStartedAt      DateTime?
+  holdReason         String?         @db.VarChar(300)
+  responseBreached   Boolean         @default(false)
+  resolutionBreached Boolean         @default(false)
+  warningSentAt      DateTime?
+  isBillable         Boolean         @default(false)
+  callMode           String?         @db.VarChar(10)
+  hoursSpent         Decimal?        @db.Decimal(6, 2)
+  warrantyStatus     String?         @db.VarChar(20)
+  warrantyUntil      DateTime?       @db.Date
+  portalContactId    String?
+  chatThreadId       String?
+  customerConfirmedAt DateTime?
+  csatRating         Int?
+  csatComment        String?         @db.Text
+  csatAt             DateTime?
+  revision           Int             @default(0)
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+  branch             branch          @relation(fields: [branchId], references: [id])
+  customer           customer?       @relation(fields: [customerId], references: [id])
+  lead               lead?           @relation(fields: [leadId], references: [id])
+  deal               deal?           @relation(fields: [dealId], references: [id])
+  salesOrder         salesorder?     @relation(fields: [salesOrderId], references: [id])
+  poc                poc?            @relation(fields: [pocId], references: [id])
+  product            product?        @relation(fields: [productId], references: [id])
+  contract           amccontract?    @relation(fields: [contractId], references: [id])
+  portalContact      portalcontact?  @relation(fields: [portalContactId], references: [id])
+  chatThread         chatthread?     @relation(fields: [chatThreadId], references: [id])
+  emails             ticketemail[]
+  contractAsset      amccontractasset? @relation(fields: [contractAssetId], references: [id])
+  ppmSchedule        amcschedule?
+  usage              amcusage?
+  assignedTo         user?           @relation("TicketAssignee", fields: [assignedToId], references: [id])
+  createdBy          user            @relation("TicketCreator", fields: [createdById], references: [id])
+  parent             ticket?         @relation("TicketMerge", fields: [parentTicketId], references: [id])
+  children           ticket[]        @relation("TicketMerge")
+  comments           ticketcomment[]
+  events             ticketevent[]
+  visits             ticketvisit[]
+  parts              ticketpart[]
+  attachments        ticketattachment[]
+
+  @@index([branchId, status])
+  @@index([assignedToId, status])
+  @@index([customerId])
+  @@index([leadId])
+  @@index([dealId])
+  @@index([salesOrderId])
+  @@index([pocId])
+  @@index([productId])
+  @@index([createdById])
+  @@index([parentTicketId])
+  @@index([contractId])
+  @@index([contractAssetId])
+  @@index([portalContactId])
+  @@index([chatThreadId])
+  @@index([status, resolutionDueAt])
+}
+
+model ticketcomment {
+  id         String   @id @default(cuid())
+  ticketId   String
+  authorId   String?
+  portalContactId String?
+  channel    String?  @db.VarChar(20)
+  senderName String?  @db.VarChar(150)
+  body       String   @db.Text
+  isInternal Boolean  @default(false)
+  requestKey String?  @db.VarChar(80)
+  createdAt  DateTime @default(now())
+  ticket     ticket   @relation(fields: [ticketId], references: [id])
+  author     user?    @relation(fields: [authorId], references: [id])
+  portalContact portalcontact? @relation(fields: [portalContactId], references: [id])
+
+  @@unique([ticketId, requestKey])
+  @@index([portalContactId])
+  @@index([ticketId, createdAt])
+  @@index([authorId])
+}
+
+model ticketevent {
+  id        String   @id @default(cuid())
+  ticketId  String
+  actorId   String?
+  kind      String   @db.VarChar(30)
+  message   String   @db.Text
+  createdAt DateTime @default(now())
+  ticket    ticket   @relation(fields: [ticketId], references: [id])
+  actor     user?    @relation(fields: [actorId], references: [id])
+
+  @@index([ticketId, createdAt])
+  @@index([actorId])
+}
+
+model cannedreply {
+  id          String   @id @default(cuid())
+  title       String   @db.VarChar(150)
+  body        String   @db.Text
+  createdById String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  createdBy   user     @relation(fields: [createdById], references: [id])
+
+  @@index([createdById])
+}
+
+enum ticket_type {
+  INSTALLATION
+  SUPPORT
+  AMC_CALL
+  PPM
+  SITE_VISIT
+  POC
+}
+
+enum ticket_status {
+  NEW
+  ASSIGNED
+  SCHEDULED
+  IN_PROGRESS
+  ON_HOLD
+  RESOLVED
+  CLOSED
+  REOPENED
+  CANCELLED
+}
+
+enum ticket_priority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum ticket_source {
+  PHONE
+  EMAIL
+  WHATSAPP
+  WALK_IN
+  PORTAL
+  INTERNAL
+  AUTO
+}
+
+// ─── Service: AMC contracts (docs/TICKET-MANAGEMENT-PLAN.md, phase 2) ────────
+model amccontract {
+  id                String              @id @default(cuid())
+  contractNumber    String              @unique @db.VarChar(30)
+  title             String              @db.VarChar(200)
+  customerId        String
+  branchId          String
+  coverage          amc_coverage        @default(COMPREHENSIVE)
+  status            amc_status          @default(DRAFT)
+  startDate         DateTime            @db.Date
+  endDate           DateTime            @db.Date
+  callsAllowed      Int?
+  remoteCallUnit    String              @default("UNLIMITED") @db.VarChar(12)
+  remoteCallsLimit  Decimal?            @db.Decimal(10, 2)
+  onsiteCallUnit    String              @default("UNLIMITED") @db.VarChar(12)
+  onsiteCallsLimit  Decimal?            @db.Decimal(10, 2)
+  ppmVisits         Int                 @default(0)
+  contractValue     Decimal             @default(0) @db.Decimal(14, 2)
+  billingPlan       amc_billing         @default(ONE_TIME)
+  extraCallRate     Decimal?            @db.Decimal(14, 2)
+  sla               Json?
+  coverageHours     Json?
+  siteAddress       String?             @db.Text
+  siteContactName   String?             @db.VarChar(150)
+  siteContactPhone  String?             @db.VarChar(50)
+  terms             String?             @db.Text
+  notes             String?             @db.Text
+  paymentStatus     String?             @db.VarChar(50)
+  invoiceRef        String?             @db.VarChar(100)
+  ownerId           String
+  defaultEngineerId String?
+  createdById       String
+  renewedFromId     String?             @unique
+  activatedAt       DateTime?
+  cancelledAt       DateTime?
+  usageAlertSentAt  DateTime?
+  revision          Int                 @default(0)
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  customer          customer            @relation(fields: [customerId], references: [id])
+  branch            branch              @relation(fields: [branchId], references: [id])
+  owner             user                @relation("ContractOwner", fields: [ownerId], references: [id])
+  defaultEngineer   user?               @relation("ContractEngineer", fields: [defaultEngineerId], references: [id])
+  createdBy         user                @relation("ContractCreator", fields: [createdById], references: [id])
+  renewedFrom       amccontract?        @relation("ContractRenewal", fields: [renewedFromId], references: [id])
+  renewedTo         amccontract?        @relation("ContractRenewal")
+  assets            amccontractasset[]
+  schedule          amcschedule[]
+  usage             amcusage[]
+  events            amcevent[]
+  tickets           ticket[]
+  engineers         amccontractengineer[]
+
+  @@index([branchId, status, endDate])
+  @@index([customerId])
+  @@index([ownerId])
+  @@index([defaultEngineerId])
+  @@index([createdById])
+}
+
+model amccontractasset {
+  id           String      @id @default(cuid())
+  contractId   String
+  productId    String?
+  salesOrderId String?
+  description  String      @db.VarChar(300)
+  quantity     Int         @default(1)
+  serialNumber String?     @db.VarChar(100)
+  location     String?     @db.VarChar(200)
+  createdAt    DateTime    @default(now())
+  contract     amccontract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  product      product?    @relation(fields: [productId], references: [id])
+  salesOrder   salesorder? @relation(fields: [salesOrderId], references: [id])
+  tickets      ticket[]
+
+  @@index([contractId])
+  @@index([productId])
+  @@index([salesOrderId])
+}
+
+model amcschedule {
+  id         String      @id @default(cuid())
+  contractId String
+  visitNo    Int
+  dueDate    DateTime    @db.Date
+  ticketId   String?     @unique
+  doneAt     DateTime?
+  createdAt  DateTime    @default(now())
+  contract   amccontract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  ticket     ticket?     @relation(fields: [ticketId], references: [id])
+
+  @@unique([contractId, visitNo])
+  @@index([dueDate])
+}
+
+model amcusage {
+  id         String      @id @default(cuid())
+  contractId String
+  ticketId   String      @unique
+  kind       String      @db.VarChar(10)
+  callMode   String?     @db.VarChar(10)
+  hoursUsed  Decimal     @default(0) @db.Decimal(6, 2)
+  billable   Boolean     @default(false)
+  usedAt     DateTime    @default(now())
+  contract   amccontract @relation(fields: [contractId], references: [id])
+  ticket     ticket      @relation(fields: [ticketId], references: [id])
+
+  @@index([contractId, kind])
+}
+
+model amcevent {
+  id         String      @id @default(cuid())
+  contractId String
+  actorId    String?
+  kind       String      @db.VarChar(30)
+  message    String      @db.Text
+  dedupeKey  String?     @db.VarChar(60)
+  createdAt  DateTime    @default(now())
+  contract   amccontract @relation(fields: [contractId], references: [id])
+  actor      user?       @relation(fields: [actorId], references: [id])
+
+  @@unique([contractId, dedupeKey])
+  @@index([contractId, createdAt])
+  @@index([actorId])
+}
+
+enum amc_status {
+  DRAFT
+  ACTIVE
+  EXPIRED
+  RENEWED
+  CANCELLED
+}
+
+enum amc_coverage {
+  COMPREHENSIVE
+  NON_COMPREHENSIVE
+}
+
+enum amc_billing {
+  ONE_TIME
+  MONTHLY
+  QUARTERLY
+  HALF_YEARLY
+  YEARLY
+}
+
+// ─── Service: field visits and external engineers (phase 3) ──────────────────
+model ticketvisit {
+  id             String             @id @default(cuid())
+  ticketId       String
+  engineerId     String
+  createdById    String
+  status         String             @default("SCHEDULED") @db.VarChar(20)
+  scheduledAt    DateTime
+  durationMins   Int                @default(60)
+  checkInAt      DateTime?
+  checkInLat     Decimal?           @db.Decimal(9, 6)
+  checkInLng     Decimal?           @db.Decimal(9, 6)
+  checkOutAt     DateTime?
+  checkOutLat    Decimal?           @db.Decimal(9, 6)
+  checkOutLng    Decimal?           @db.Decimal(9, 6)
+  workDone       String?            @db.Text
+  outcome        String?            @db.VarChar(20)
+  signedByName   String?            @db.VarChar(150)
+  signatureFile  String?            @db.VarChar(80)
+  notes          String?            @db.Text
+  revision       Int                @default(0)
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  ticket         ticket             @relation(fields: [ticketId], references: [id])
+  engineer       user               @relation("VisitEngineer", fields: [engineerId], references: [id])
+  createdBy      user               @relation("VisitCreator", fields: [createdById], references: [id])
+  parts          ticketpart[]
+  attachments    ticketattachment[]
+
+  @@index([ticketId])
+  @@index([engineerId, scheduledAt])
+  @@index([scheduledAt])
+  @@index([createdById])
+}
+
+model ticketpart {
+  id          String       @id @default(cuid())
+  ticketId    String
+  visitId     String?
+  productId   String?
+  description String       @db.VarChar(300)
+  quantity    Decimal      @default(1) @db.Decimal(10, 2)
+  billable    Boolean      @default(false)
+  createdById String
+  createdAt   DateTime     @default(now())
+  ticket      ticket       @relation(fields: [ticketId], references: [id])
+  visit       ticketvisit? @relation(fields: [visitId], references: [id])
+  product     product?     @relation(fields: [productId], references: [id])
+  createdBy   user         @relation(fields: [createdById], references: [id])
+
+  @@index([ticketId])
+  @@index([visitId])
+  @@index([productId])
+  @@index([createdById])
+}
+
+model ticketattachment {
+  id           String       @id @default(cuid())
+  ticketId     String
+  visitId      String?
+  kind         String       @db.VarChar(20)
+  fileName     String       @db.VarChar(200)
+  storedName   String       @db.VarChar(80)
+  mimeType     String       @db.VarChar(50)
+  size         Int
+  uploadedById String?
+  portalContactId String?
+  createdAt    DateTime     @default(now())
+  ticket       ticket       @relation(fields: [ticketId], references: [id])
+  visit        ticketvisit? @relation(fields: [visitId], references: [id])
+  uploadedBy   user?        @relation(fields: [uploadedById], references: [id])
+  portalContact portalcontact? @relation(fields: [portalContactId], references: [id])
+
+  @@index([ticketId])
+  @@index([visitId])
+  @@index([uploadedById])
+  @@index([portalContactId])
+}
+
+model amccontractengineer {
+  id         String      @id @default(cuid())
+  contractId String
+  userId     String
+  createdAt  DateTime    @default(now())
+  contract   amccontract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  user       user        @relation(fields: [userId], references: [id])
+
+  @@unique([contractId, userId])
+  @@index([userId])
+}
+
+// ─── Customer portal (phase 4) ───────────────────────────────────────────────
+model portalcontact {
+  id              String             @id @default(cuid())
+  customerId      String
+  name            String             @db.VarChar(150)
+  email           String             @unique @db.VarChar(190)
+  phone           String?            @db.VarChar(50)
+  passwordHash    String?            @db.VarChar(100)
+  isActive        Boolean            @default(true)
+  tokenVersion    Int                @default(0)
+  inviteTokenHash String?            @unique @db.VarChar(64)
+  inviteExpiresAt DateTime?
+  failedLogins    Int                @default(0)
+  lockedUntil     DateTime?
+  lastLoginAt     DateTime?
+  createdById     String
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+  customer        customer           @relation(fields: [customerId], references: [id])
+  createdBy       user               @relation(fields: [createdById], references: [id])
+  tickets         ticket[]
+  comments        ticketcomment[]
+  attachments     ticketattachment[]
+
+  @@index([customerId])
+  @@index([createdById])
+}
+
+// ─── Service: rules and channels (phase 5) ───────────────────────────────────
+model servicerule {
+  id             String   @id @default(cuid())
+  name           String   @db.VarChar(150)
+  isActive       Boolean  @default(true)
+  sortOrder      Int      @default(0)
+  conditions     Json
+  actions        Json
+  stopProcessing Boolean  @default(false)
+  createdById    String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  createdBy      user     @relation(fields: [createdById], references: [id])
+
+  @@index([isActive, sortOrder])
+  @@index([createdById])
+}
+
+model ticketemail {
+  id             String   @id @default(cuid())
+  messageId      String   @unique @db.VarChar(255)
+  conversationId String?  @db.VarChar(255)
+  ticketId       String?
+  fromEmail      String   @db.VarChar(190)
+  fromName       String?  @db.VarChar(190)
+  subject        String?  @db.VarChar(255)
+  receivedAt     DateTime
+  outcome        String   @db.VarChar(20)
+  note           String?  @db.VarChar(255)
+  createdAt      DateTime @default(now())
+  ticket         ticket?  @relation(fields: [ticketId], references: [id])
+
+  @@index([conversationId])
+  @@index([ticketId])
+  @@index([receivedAt])
+}
+
+// ─── Staff Incentive Stars & Quarterly Finalization ─────────────────────────
+model starentry {
+  id          String    @id @default(cuid())
+  userId      String
+  branchId    String    @default("branch_default")
+  role        user_role
+  monthKey    String    @db.VarChar(7)
+  quarterKey  String    @db.VarChar(7)
+  ruleKey     String    @db.VarChar(60)
+  points      Int
+  title       String    @db.VarChar(180)
+  sourceType  String?   @db.VarChar(40)
+  sourceId    String?   @db.VarChar(80)
+  dedupeKey   String?   @unique @db.VarChar(160)
+  awardedById String?
+  note        String?   @db.Text
+  createdAt   DateTime  @default(now())
+
+  user      user   @relation("StarRecipient", fields: [userId], references: [id], onDelete: Cascade)
+  awardedBy user?  @relation("StarAwarder", fields: [awardedById], references: [id], onDelete: SetNull)
+  branch    branch @relation(fields: [branchId], references: [id])
+
+  @@index([userId, quarterKey])
+  @@index([userId, monthKey])
+  @@index([quarterKey, branchId])
+  @@index([sourceType, sourceId])
+}
+
+model incentivequarter {
+  id            String   @id @default(cuid())
+  quarterKey    String   @db.VarChar(7)
+  branchId      String   @default("ALL")
+  status        String   @default("FINALIZED") @db.VarChar(20)
+  finalizedById String?
+  finalizedAt   DateTime @default(now())
+  notes         String?  @db.Text
+  summaryJson   Json
+
+  finalizedBy user? @relation(fields: [finalizedById], references: [id], onDelete: SetNull)
+
+  @@unique([quarterKey, branchId])
+  @@index([quarterKey])
+}

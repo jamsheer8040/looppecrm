@@ -1,0 +1,14 @@
+const router = require('express').Router();
+const { authenticate } = require('../middleware/auth.middleware');
+const service = require('../services/poc.service');
+router.use(authenticate);
+const handler = (run, status = 200) => async (req, res, next) => { try { res.status(status).json({ success: true, data: await run(req) }); } catch (err) { next(err); } };
+router.get('/', handler(req => service.list(req.query, req.user, req)));
+router.get('/source', handler(async req => { await service.rules(req.user, 'create'); return service.source(req.query.type, req.query.id, req.user); }));
+router.post('/', handler(req => service.create(req.body, req.user), 201));
+router.get('/:id', handler(req => service.get(req.params.id, req.user)));
+router.put('/:id', handler(req => service.update(req.params.id, req.body, req.user)));
+router.post('/:id/start', handler(req => service.transition(req.params.id, req.body, req.user, 'start')));
+router.post('/:id/complete', handler(req => service.transition(req.params.id, req.body, req.user, 'complete')));
+router.post('/:id/comments', handler(req => service.comment(req.params.id, req.body, req.user), 201));
+module.exports = router;

@@ -1,0 +1,27 @@
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Dependencies & build
+node_modules/
+dist/
+.output/
+.nuxt/
+.nitro/
+.cache/
+.data/
+
+# Local environment & runtime data
+.env
+.env.*
+!.env.example
+.local/
+uploads/
+tmp/
+output/
+.baseline/
+scratch/
+*.log
+error_log.txt

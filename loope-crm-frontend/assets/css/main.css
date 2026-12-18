@@ -1,0 +1,92 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body { 
+    background-color: #F4F6FA; 
+    color: #0F172A; 
+    font-family: 'Inter', sans-serif; 
+    font-size: 14px; 
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+/* Card */
+.card { 
+  background: #FFFFFF; 
+  border: 1px solid #E2E8F0; 
+  border-radius: 10px; 
+  box-shadow: 0 1px 3px rgba(0,0,0,0.06); 
+}
+
+/* Badges (pill style) */
+.badge { 
+  display: inline-flex; 
+  align-items: center; 
+  gap: 4px; 
+  padding: 3px 10px; 
+  border-radius: 20px; 
+  font-size: 11px; 
+  font-weight: 600; 
+  letter-spacing: 0.02em; 
+}
+.badge-new       { background: #EFF6FF; color: #2563EB; }
+.badge-contacted { background: #FFF7ED; color: #C2410C; }
+.badge-qualified { background: #F0FDF4; color: #15803D; }
+.badge-lost      { background: #FFF1F2; color: #BE123C; }
+.badge-archived  { background: #F1F5F9; color: #64748B; }
+.badge-won       { background: #F0FDF4; color: #15803D; }
+.badge-open      { background: #EFF6FF; color: #1D4ED8; }
+.badge-draft     { background: #F8FAFC; color: #475569; }
+.badge-pending   { background: #FFFBEB; color: #B45309; }
+.badge-approved  { background: #F0FDF4; color: #15803D; }
+.badge-rejected  { background: #FFF1F2; color: #BE123C; }
+.badge-accepted  { background: #EEF2FF; color: #4338CA; }
+.badge-completed { background: #F0FDF4; color: #15803D; }
+.badge-cancelled { background: #FFF1F2; color: #BE123C; }
+.badge-processing { background: #EFF6FF; color: #1D4ED8; }
+.badge-shipping  { background: #F0F9FF; color: #0369A1; }
+
+/* Inputs */
+input, select, textarea {
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  color: #0F172A;
+  border-radius: 7px;
+  padding: 8px 12px;
+  width: 100%;
+  font-size: 14px;
+  font-family: 'Inter', sans-serif;
+  outline: none;
+  transition: all 0.15s;
+}
+input:focus, select:focus, textarea:focus {
+  border-color: #6366F1;
+  box-shadow: 0 0 0 3px rgba(99,102,241,0.12);
+}
+input::placeholder { color: #94A3B8; }
+input[type="checkbox"], input[type="radio"] {
+  width: auto;
+  padding: 0;
+  box-shadow: none;
+}
+
+/* Scrollbar (light thin) */
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: #F4F6FA; }
+::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 10px; }
+::-webkit-scrollbar-thumb:hover { background: #94A3B8; }
+
+/* Divider */
+.divider { border: none; border-top: 1px solid #E2E8F0; margin: 0; }
+
+/* Table base */
+table { width: 100%; border-collapse: collapse; }
+thead th { background: #F8FAFC; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #475569; padding: 10px 16px; border-bottom: 1px solid #E2E8F0; text-align: left; }
+tbody td { padding: 12px 16px; border-bottom: 1px solid #F1F5F9; font-size: 13px; color: #0F172A; }
+tbody tr:hover td { background: #F8FAFC; }
+tbody tr:last-child td { border-bottom: none; }
+/* Follow-up stage uses the existing badge system. */
+.badge-follow-up { background: #fff7ed; color: #c2410c; }

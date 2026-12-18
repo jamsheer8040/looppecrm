@@ -1,0 +1,12 @@
+{
+  "ignore": [
+    "**/node_modules/**",
+    "**/scratch/**",
+    "**/.git/**",
+    "**/*.md",
+    "**/*.webp",
+    "**/*.png",
+    "**/.gemini/**"
+  ],
+  "delay": "1000"
+}
