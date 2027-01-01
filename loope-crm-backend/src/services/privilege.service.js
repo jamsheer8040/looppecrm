@@ -29,7 +29,8 @@ const contractDefaults = role => {
 };
 // External engineers can only ever view and work the tickets of contracts they are attached to.
 const EXTERNAL_ONLY = { tickets: { view: true, create: false, edit: true, assign: false, close: false, configure: false, scope: 'OWN' } };
-const withDefaults = (matrix, role) => withPurchases({ tickets: ticketDefaults(role), contracts: contractDefaults(role), ...matrix }, role);
+// Sending transfer requests is off for agents until an administrator turns it on.
+const withDefaults = (matrix, role) => withPurchases({ transfers: { request: ['ADMIN', 'MANAGER'].includes(role) }, tickets: ticketDefaults(role), contracts: contractDefaults(role), ...matrix }, role);
 
 /**
  * Get preloaded default or stored matrix for a specific role

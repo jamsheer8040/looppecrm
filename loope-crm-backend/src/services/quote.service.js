@@ -6,6 +6,12 @@ const Triggers = require('../automation/triggers');
 const prisma = new PrismaClient();
 const { branchFilter, getBranchId, assertBranchAccess } = require('../utils/branchScope');
 const { lifecycleChange, closed } = require('../utils/leadLifecycle');
+const { setAccountManager, usualOwner, currentManager, setFirstOwner } = require('../utils/accountOwner');
+const { readGlobalDiscount, afterDiscount, quoteTotals, sectionNets } = require('../utils/quoteDiscount');
+const { orderCost } = require('../utils/orderMargin');
+const { readQuoteCurrency, lineToBase, groupToBase, currencyFields } = require('../utils/quoteCurrency');
+const { loadMoney } = require('../utils/branchCurrency');
+const { newAssignee, changeAssignee, notifyAssigned } = require('../utils/assignee');
 const { persistLead } = require('../utils/persistLead');
 const { normalizeQuoteItemCostMeta, syncQuoteCostHistory } = require('./supplierPriceQuote.service');
 const fail = (message, statusCode = 400) => { throw { statusCode, message }; };
@@ -16,15 +22,15 @@ const canMarkSent = quote => ['APPROVED', 'ACCEPTED'].includes(quote.status) || 
 const clearSentData = (quote, actorId, reason) => quote.sentAt
   ? { sentAt: null, sentById: null, events: { create: { type: 'SENT_MARKER_CLEARED', note: reason, actorId } } }
   : {};
-// Agents see quotations they are responsible for: the deal they own, quotations they created,
+// Agents see quotations they are responsible for: assigned to them, the deal they own, quotations they created,
 // or (for quotations without a deal) leads they own and customers they manage.
 const LEAD_ACCESS = { select: { id: true, assignedToId: true, company: true, firstName: true, lastName: true, phone: true, email: true, branchId: true, linkedCustomerId: true, parentLeadId: true, customer: { select: { id: true, name: true, accountManagerId: true } }, linkedCustomer: { select: { id: true, name: true, accountManagerId: true } } } };
-const ownsQuote = (quote, user) => quote.deal?.ownerId === user.id || quote.createdById === user.id ||
+const ownsQuote = (quote, user) => quote.assignedToId === user.id || quote.deal?.ownerId === user.id || quote.createdById === user.id ||
   quote.lead?.assignedToId === user.id || quote.lead?.customer?.accountManagerId === user.id || quote.lead?.linkedCustomer?.accountManagerId === user.id;
 const assertQuoteOwner = (quote, user) => {
   if (user.role === 'AGENT' && !ownsQuote(quote, user)) fail('Unauthorized access to this quote', 403);
 };
-const agentScope = user => ({ OR: [{ deal: { ownerId: user.id } }, { createdById: user.id }, { lead: { assignedToId: user.id } }, { lead: { customer: { accountManagerId: user.id } } }] });
+const agentScope = user => ({ OR: [{ assignedToId: user.id }, { deal: { ownerId: user.id } }, { createdById: user.id }, { lead: { assignedToId: user.id } }, { lead: { customer: { accountManagerId: user.id } } }] });
 
 /**
  * Helper to generate auto-incrementing numbers: QT-YYYY-NNNN or SO-YYYY-NNNN
@@ -63,7 +69,8 @@ const generateReferenceNumber = async (prefix) => {
 /**
  * Helper for quote calculations
  */
-const calculateItemsFinance = (items) => {
+// decimals: of the branch's base currency
+const calculateItemsFinance = (items, decimals) => {
   let subTotal = 0;
   let totalDiscountValue = 0;
   let grossTotal = 0;
@@ -90,7 +97,7 @@ const calculateItemsFinance = (items) => {
       unitPrice,
       unitCost,
       discountPercent: itemDiscount,
-      totalPrice: parseFloat(totalPrice.toFixed(2)),
+      totalPrice: parseFloat(totalPrice.toFixed(decimals)),
       margin: parseFloat(margin),
       ...normalizeQuoteItemCostMeta(item)
     };
@@ -102,7 +109,7 @@ const calculateItemsFinance = (items) => {
 
   return {
     processedItems,
-    totalAmount: parseFloat(grossTotal.toFixed(2)),
+    totalAmount: parseFloat(grossTotal.toFixed(decimals)),
     overallDiscountPercent: parseFloat(overallDiscountPercent)
   };
 };
@@ -196,12 +203,35 @@ async function quoteTarget({ dealId, leadId, customerId }, user) {
   fail('Choose the customer, lead or deal for this quotation');
 }
 
+// Who a new deal or quotation for this customer, lead or deal starts with.
+async function defaultOwner(leadId, user) {
+  const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { id: true, branchId: true, assignedToId: true, linkedCustomerId: true, parentLeadId: true } });
+  const id = lead ? await usualOwner(prisma, lead, user) : user.id;
+  return { id };
+}
+async function getDefaultOwner(target, user) {
+  const { leadId, branchId } = await quoteTarget(target, user);
+  assertBranchAccess({ branchId }, user);
+  const { id } = await defaultOwner(leadId, user);
+  return prisma.user.findUnique({ where: { id }, select: { id: true, name: true } });
+}
+
+// Item and group prices in a payload are in payload.currency; costs are always in the base currency of the quotation's branch.
+const quoteCurrency = async (value, branchId, existing) => {
+  const money = await loadMoney(prisma);
+  return { fx: readQuoteCurrency(value, money.currencies, existing, money.codeFor(branchId)), decimals: money.decimalsFor(branchId) };
+};
+
 const createQuote = async (dealId, user, payload) => createQuoteFor({ dealId }, user, payload);
 
 const createQuoteFor = async (target, user, payload) => {
   const { dealId, leadId: targetLeadId, branchId: targetBranchId } = await quoteTarget(target, user);
   const createdById = user.id;
   const { items, sections, mode = 'SIMPLE', notes, validUntil, quoteDate, termsConfig, convertedFrom } = payload;
+  const globalDiscount = readGlobalDiscount(payload.globalDiscount);
+  // The quotation belongs to the branch of its deal / lead.
+  const branchId = getBranchId(user, null, payload.branchId || targetBranchId);
+  const { fx, decimals } = await quoteCurrency(payload.currency, branchId);
   
   // Validation
   if (mode === 'SIMPLE') {
@@ -246,9 +276,9 @@ const createQuoteFor = async (target, user, payload) => {
   let processedSections = [];
 
   if (mode === 'SIMPLE') {
-    const finance = calculateItemsFinance(items || []);
+    const finance = calculateItemsFinance(items || [], decimals);
     processedItems = finance.processedItems.map((it, idx) => ({
-      ...it,
+      ...lineToBase(it, fx),
       order: idx,
       unitCost: it.unitCost || 0
     }));
@@ -295,18 +325,18 @@ const createQuoteFor = async (target, user, payload) => {
               const totalPrice = quantity * unitPrice * (1 - discount / 100);
               const margin = unitPrice > 0 ? ((unitPrice - unitCost) / unitPrice) * 100 : 0;
               
-              const processedItem = {
+              const processedItem = lineToBase({
                 productName: it.productName,
                 description: it.description,
                 quantity,
                 unitPrice,
                 unitCost,
                 discountPercent: discount,
-                totalPrice: parseFloat(totalPrice.toFixed(2)),
+                totalPrice: parseFloat(totalPrice.toFixed(decimals)),
                 margin: parseFloat(margin.toFixed(2)),
                 order: idx,
                 ...normalizeQuoteItemCostMeta(it)
-              };
+              }, fx);
               sectionItems.push(processedItem);
               sectionTotal += processedItem.totalPrice;
               
@@ -320,7 +350,7 @@ const createQuoteFor = async (target, user, payload) => {
           title: section.title || '',
           order: section.order || i,
           pricingMode: section.pricingMode,
-          groupPrice: section.pricingMode === 'GROUP_PRICE' ? sectionTotal : null,
+          ...(section.pricingMode === 'GROUP_PRICE' ? groupToBase(sectionTotal, fx) : { groupPrice: null }),
           showSubtotal: section.showSubtotal !== false,
           items: { create: sectionItems }
         });
@@ -329,34 +359,37 @@ const createQuoteFor = async (target, user, payload) => {
       }
     }
     
-    totalAmount = parseFloat(grossTotal.toFixed(2));
+    totalAmount = parseFloat(grossTotal.toFixed(decimals));
     overallDiscountPercent = subTotal > 0 ? ((totalDiscountValue / subTotal) * 100).toFixed(2) : 0;
   }
+
+  ({ totalAmount, discountPercent: overallDiscountPercent } = quoteTotals(mode === 'SIMPLE' ? processedItems.map(it => it.totalPrice) : sectionNets(processedSections), overallDiscountPercent, globalDiscount, decimals));
 
   const quoteNumber = await generateReferenceNumber('QT');
   const requiresApproval = parseFloat(overallDiscountPercent) > 20;
   const status = requiresApproval ? 'PENDING_APPROVAL' : 'DRAFT';
 
-  // The quotation belongs to the branch of its deal / lead.
-  const resolvedBranchId = payload.branchId || targetBranchId;
-
   const parsedQuoteDate = quoteDate ? new Date(quoteDate) : null;
   const cleanTermsConfig = normalizeTermsConfig(termsConfig);
+  const assignedToId = await newAssignee(prisma, payload.assignedToId, user, branchId, (await defaultOwner(targetLeadId, user)).id);
   const createData = {
     quoteNumber,
+    assignedToId,
     dealId,
     leadId: targetLeadId,
     createdById,
     status,
     totalAmount,
     discountPercent: parseFloat(overallDiscountPercent),
+    globalDiscount,
+    ...currencyFields(fx, mode === 'SIMPLE' ? { items: processedItems } : { sections: processedSections }, globalDiscount),
     requiresApproval,
     mode,
     ...(notes !== undefined ? { notes: notes || null } : {}),
     ...(cleanTermsConfig ? { termsConfig: cleanTermsConfig } : {}),
     ...(parsedQuoteDate && !Number.isNaN(parsedQuoteDate.getTime()) ? { createdAt: parsedQuoteDate } : {}),
     validUntil: validUntil ? new Date(validUntil) : null,
-    branchId: getBranchId(user, null, resolvedBranchId)
+    branchId
   };
 
   if (mode === 'SIMPLE') {
@@ -378,6 +411,8 @@ const createQuoteFor = async (target, user, payload) => {
     ? (quote.items || [])
     : (quote.sections || []).flatMap(s => s.items || []);
   await syncQuoteCostHistory(quote, savedCostItems, user);
+  await setFirstOwner(prisma, { leadId: quote.leadId, userId: assignedToId, actorId: user.id });
+  await notifyAssigned(assignedToId, user, 'Quotation assigned to you', quote.quoteNumber, quote.id, 'QUOTE');
 
   if (requiresApproval) {
     const io = socketUtil.getIo();
@@ -423,6 +458,8 @@ const updateQuote = async (id, payload, requestingUser) => {
   if (existingQuote.status !== 'DRAFT') throw new Error('Only DRAFT quotes can be edited');
 
   const { mode = existingQuote.mode } = payload;
+  const globalDiscount = readGlobalDiscount(payload.globalDiscount, existingQuote.globalDiscount);
+  const { fx, decimals } = await quoteCurrency(payload.currency, existingQuote.branchId, existingQuote); // before anything is replaced below
 
   // Handle Mode Switching and Data Refresh
   if (existingQuote.mode === 'SIMPLE' && mode === 'SECTIONED') {
@@ -450,12 +487,12 @@ const updateQuote = async (id, payload, requestingUser) => {
 
   if (mode === 'SIMPLE') {
     const { items } = payload;
-    const finance = calculateItemsFinance(items || []);
+    const finance = calculateItemsFinance(items || [], decimals);
     totalAmount = finance.totalAmount;
     overallDiscountPercent = finance.overallDiscountPercent;
     createData = {
       items: {
-        create: finance.processedItems.map((it, idx) => ({
+        create: finance.processedItems.map(it => lineToBase(it, fx)).map((it, idx) => ({
           productName: it.productName,
           description: it.description,
           quantity: it.quantity,
@@ -469,7 +506,9 @@ const updateQuote = async (id, payload, requestingUser) => {
           supplierId: it.supplierId,
           supplierQuoteDate: it.supplierQuoteDate,
           supplierQuoteRef: it.supplierQuoteRef,
-          supplierQuoteNotes: it.supplierQuoteNotes
+          supplierQuoteNotes: it.supplierQuoteNotes,
+          currencyUnitPrice: it.currencyUnitPrice,
+          currencyTotalPrice: it.currencyTotalPrice
         }))
       }
     };
@@ -514,18 +553,18 @@ const updateQuote = async (id, payload, requestingUser) => {
               const totalPrice = quantity * unitPrice * (1 - discount / 100);
               const margin = unitPrice > 0 ? ((unitPrice - unitCost) / unitPrice) * 100 : 0;
               
-              const processedItem = {
+              const processedItem = lineToBase({
                 productName: it.productName,
                 description: it.description,
                 quantity,
                 unitPrice,
                 unitCost,
                 discountPercent: discount,
-                totalPrice: parseFloat(totalPrice.toFixed(2)),
+                totalPrice: parseFloat(totalPrice.toFixed(decimals)),
                 margin: parseFloat(margin.toFixed(2)),
                 order: idx,
                 ...normalizeQuoteItemCostMeta(it)
-              };
+              }, fx);
               sectionItems.push(processedItem);
               sectionTotal += processedItem.totalPrice;
               subTotal += quantity * unitPrice;
@@ -538,19 +577,20 @@ const updateQuote = async (id, payload, requestingUser) => {
           title: section.title || '',
           order: section.order || i,
           pricingMode: section.pricingMode,
-          groupPrice: section.pricingMode === 'GROUP_PRICE' ? sectionTotal : null,
+          ...(section.pricingMode === 'GROUP_PRICE' ? groupToBase(sectionTotal, fx) : { groupPrice: null }),
           showSubtotal: section.showSubtotal !== false,
           items: { create: sectionItems }
         });
         grossTotal += sectionTotal;
       }
     }
-    totalAmount = parseFloat(grossTotal.toFixed(2));
+    totalAmount = parseFloat(grossTotal.toFixed(decimals));
     overallDiscountPercent = subTotal > 0 ? ((totalDiscountValue / subTotal) * 100).toFixed(2) : 0;
     createData = {
       sections: { create: processedSections }
     };
   }
+  ({ totalAmount, discountPercent: overallDiscountPercent } = quoteTotals(mode === 'SIMPLE' ? createData.items.create.map(it => it.totalPrice) : sectionNets(createData.sections.create), overallDiscountPercent, globalDiscount, decimals));
 
   const requiresApproval = parseFloat(overallDiscountPercent) > 20;
   const status = requiresApproval ? 'PENDING_APPROVAL' : 'DRAFT';
@@ -562,6 +602,8 @@ const updateQuote = async (id, payload, requestingUser) => {
       mode,
       totalAmount,
       discountPercent: parseFloat(overallDiscountPercent),
+      globalDiscount,
+      ...currencyFields(fx, mode === 'SIMPLE' ? { items: createData.items.create } : { sections: createData.sections.create }, globalDiscount),
       requiresApproval,
       status,
       notes: payload.notes !== undefined ? payload.notes : existingQuote.notes,
@@ -633,6 +675,25 @@ const rejectQuote = async (id, managerId, reason, requestingUser) => {
   return rejected;
 };
 
+// Given once, when a quote becomes accepted: by the Accept button, or by converting a sent quote to an order.
+// A missing cost would look like a 100% margin, so no margin stars unless every priced line has one.
+const awardMarginStars = async quote => {
+  const revenue = Number(quote.totalAmount || 0);
+  const cost = orderCost({ quote });
+  if (cost === null || revenue <= 0) return;
+  const effectiveMargin = ((revenue - cost) / revenue) * 100;
+  await require('./incentiveStars.service').awardSafe({
+    userId: quote.deal?.ownerId || quote.createdById,
+    branchId: quote.branchId,
+    ruleKey: 'QUOTE_HIGH_MARGIN',
+    metricValue: effectiveMargin,
+    title: `Quote ${quote.quoteNumber} accepted (${effectiveMargin.toFixed(1)}% margin)`,
+    sourceType: 'QUOTE',
+    sourceId: quote.id,
+    dedupeKey: `QUOTE_HIGH_MARGIN:${quote.id}`
+  });
+};
+
 const acceptQuote = async (id, requestingUser) => {
   const quote = await prisma.quote.findUnique({
     where: { id },
@@ -645,23 +706,7 @@ const acceptQuote = async (id, requestingUser) => {
     where: { id },
     data: { status: 'ACCEPTED' }
   });
-  const allItems = [
-    ...(quote.items || []),
-    ...((quote.sections || []).flatMap(s => s.items || []))
-  ];
-  const revenue = Number(quote.totalAmount || 0);
-  const cost = allItems.reduce((sum, it) => sum + Number(it.unitCost || 0) * Math.max(1, Number(it.quantity || 1)), 0);
-  const effectiveMargin = revenue > 0 ? ((revenue - cost) / revenue) * 100 : 0;
-  await require('./incentiveStars.service').awardSafe({
-    userId: quote.deal?.ownerId || quote.createdById,
-    branchId: quote.branchId,
-    ruleKey: 'QUOTE_HIGH_MARGIN',
-    metricValue: effectiveMargin,
-    title: `Quote ${quote.quoteNumber} accepted (${effectiveMargin.toFixed(1)}% margin)`,
-    sourceType: 'QUOTE',
-    sourceId: quote.id,
-    dedupeKey: `QUOTE_HIGH_MARGIN:${quote.id}`
-  });
+  await awardMarginStars(quote);
   return accepted;
 };
 
@@ -673,6 +718,7 @@ const convertToOrder = async (quoteId, requestingUser) => {
     where: { id: quoteId },
     include: {
       items: true,
+      sections: { include: { items: true } },
       deal: { include: { lead: true } },
       lead: LEAD_ACCESS
     }
@@ -689,6 +735,8 @@ const convertToOrder = async (quoteId, requestingUser) => {
   }
 
   const orderNumber = await generateReferenceNumber('SO');
+  const money = await loadMoney(prisma);
+  const discounted = net => afterDiscount(net, quote.globalDiscount, money.decimalsFor(quote.branchId));
   const now = new Date();
 
   const completedOrder = await prisma.$transaction(async (tx) => {
@@ -722,6 +770,8 @@ const convertToOrder = async (quoteId, requestingUser) => {
       }
     }
     if (customer && customer.branchId !== quote.branchId) fail('The customer for this lead belongs to another branch', 409);
+    // The first owner of a customer without one: the lead's owner, else the quotation's person, else whoever creates the order.
+    const firstOwnerId = lead.assignedToId || quote.assignedToId || requestingUser.id;
     let createdNewCustomer = false;
     if (!customer) {
       const customerName = (lead.company || `${lead.firstName || ''} ${lead.lastName || ''}`).trim() || 'Customer';
@@ -734,6 +784,7 @@ const convertToOrder = async (quoteId, requestingUser) => {
           company: lead.company,
           country: lead.country,
           status: 'APPROVED',
+          accountManagerId: firstOwnerId,
           branchId: quote.branchId
         }
       });
@@ -751,6 +802,12 @@ const convertToOrder = async (quoteId, requestingUser) => {
         data: { linkedCustomerId: customer.id }
       });
     }
+    // The lead owner becomes the account manager of a customer without one, and of the lead's other open enquiries.
+    if (!customer.accountManagerId || (createdNewCustomer && (lead.parentLeadId || lead.linkedCustomerId))) {
+      await setAccountManager(tx, { customerId: customer.id, userId: firstOwnerId, actorId: requestingUser.id, exceptLeadId: lead.id });
+    }
+
+    const orderOwnerId = (await currentManager(tx, customer.id))?.id || requestingUser.id;
 
     // Prepare Items for Order
     let orderItems = [];
@@ -762,8 +819,8 @@ const convertToOrder = async (quoteId, requestingUser) => {
                 orderItems.push({
                     productName: section.title || 'Group Item',
                     quantity: 1,
-                    unitPrice: section.groupPrice,
-                    totalPrice: section.groupPrice,
+                    unitPrice: discounted(section.groupPrice),
+                    totalPrice: discounted(section.groupPrice),
                     description: scopeItems || 'Group price section'
                 });
             } else {
@@ -772,7 +829,7 @@ const convertToOrder = async (quoteId, requestingUser) => {
                         productName: item.productName,
                         quantity: item.quantity,
                         unitPrice: item.unitPrice,
-                        totalPrice: item.totalPrice,
+                        totalPrice: discounted(item.totalPrice),
                         description: item.description
                     });
                 });
@@ -783,7 +840,7 @@ const convertToOrder = async (quoteId, requestingUser) => {
             productName: item.productName,
             quantity: item.quantity,
             unitPrice: item.unitPrice,
-            totalPrice: item.totalPrice,
+            totalPrice: discounted(item.totalPrice),
             description: item.description
         }));
     }
@@ -813,6 +870,7 @@ const convertToOrder = async (quoteId, requestingUser) => {
         quoteId,
         dealId: quote.dealId,
         customerId: customer.id,
+        assignedToId: orderOwnerId, // the customer's owner; changed on the order page
         status: 'NEW',
         totalAmount: quote.totalAmount,
         notes: quote.notes,
@@ -882,9 +940,11 @@ const convertToOrder = async (quoteId, requestingUser) => {
 
   const customer = await prisma.customer.findUnique({ where: { id: completedOrder.customerId } });
   eventBus.emit(Triggers.ORDER_CREATED, { order: completedOrder, customer });
+  await notifyAssigned(completedOrder.assignedToId, requestingUser, 'Sales order assigned to you', completedOrder.orderNumber, completedOrder.id, 'ORDER');
 
   const ownerId = quote.deal?.ownerId || quote.createdById || requestingUser.id;
   const stars = require('./incentiveStars.service');
+  if (quote.status !== 'ACCEPTED') await awardMarginStars(quote); // a sent quote is accepted by this conversion
   await stars.awardSafe({
     userId: ownerId,
     branchId: quote.branchId,
@@ -898,7 +958,7 @@ const convertToOrder = async (quoteId, requestingUser) => {
     userId: ownerId,
     branchId: quote.branchId,
     ruleKey: 'ORDER_HIGH_VALUE',
-    metricValue: Number(completedOrder.totalAmount || 0),
+    metricValue: money.toCompany(completedOrder.totalAmount, quote.branchId), // the limit in the settings is in the company currency
     title: `High-value order bonus (${completedOrder.orderNumber})`,
     sourceType: 'ORDER',
     sourceId: completedOrder.id,
@@ -906,6 +966,19 @@ const convertToOrder = async (quoteId, requestingUser) => {
   });
 
   return completedOrder;
+};
+
+/** Hand a quotation to someone else, or leave it unassigned (null). Works at any status; the content does not change. */
+const assignQuote = async (id, assignedToId, requestingUser) => {
+  const quote = await prisma.quote.findUnique({ where: { id }, include: { deal: { select: { ownerId: true } }, lead: LEAD_ACCESS } });
+  if (!quote) fail('Quote not found', 404);
+  assertBranchAccess(quote, requestingUser);
+  assertQuoteOwner(quote, requestingUser);
+  await changeAssignee(prisma, assignedToId, quote.assignedToId, requestingUser, quote.branchId);
+  const saved = await prisma.quote.update({ where: { id }, data: { assignedToId }, select: { id: true, assignedTo: { select: { id: true, name: true } } } });
+  if (assignedToId !== quote.assignedToId) await setFirstOwner(prisma, { leadId: quote.leadId, userId: assignedToId, actorId: requestingUser.id });
+  if (assignedToId !== quote.assignedToId) await notifyAssigned(assignedToId, requestingUser, 'Quotation assigned to you', quote.quoteNumber, id, 'QUOTE');
+  return saved;
 };
 
 /**
@@ -992,13 +1065,14 @@ const getQuotes = async (query = {}, requestingUser, req = null) => {
       { quoteNumber: { contains: search } },
       { deal: { title: { contains: search } } },
       { lead: { company: { contains: search } } },
-      { lead: { customer: { name: { contains: search } } } }
+      { lead: { customer: { name: { contains: search } } } },
+      { lead: { linkedCustomer: { name: { contains: search } } } }
     ];
   }
 
   // Visibility: agents see quotations they are responsible for (see ownsQuote).
   if (requestingUser.role === 'AGENT') {
-    where.AND = [...(where.AND || []), agentScope(requestingUser)];
+    where.AND = [...(where.AND || []), { OR: [{ assignedToId: null }, ...agentScope(requestingUser).OR] }]; // unassigned quotations can be taken
   }
 
   const [quotes, total] = await Promise.all([
@@ -1011,6 +1085,7 @@ const getQuotes = async (query = {}, requestingUser, req = null) => {
         deal: { select: { title: true, currency: true } },
         lead: { select: { company: true, firstName: true, lastName: true, customer: { select: { name: true } } } },
         createdBy: { select: { name: true } },
+        assignedTo: { select: { id: true, name: true } },
         branch: { select: { id: true, name: true, code: true, color: true } },
         salesorder: { select: { id: true, orderNumber: true }, orderBy: { createdAt: 'desc' }, take: 1 }
       }
@@ -1053,6 +1128,7 @@ const getQuoteById = async (id, requestingUser) => {
       deal: true,
       lead: LEAD_ACCESS,
       createdBy: { select: { id: true, name: true, email: true } },
+      assignedTo: { select: { id: true, name: true } },
       approvedBy: { select: { id: true, name: true, email: true } },
       sentBy: { select: { id: true, name: true } },
       events: { orderBy: { createdAt: 'desc' }, take: 50, select: { id: true, type: true, channel: true, note: true, createdAt: true, actor: { select: { id: true, name: true } } } },
@@ -1064,7 +1140,7 @@ const getQuoteById = async (id, requestingUser) => {
 
   assertBranchAccess(quote, requestingUser);
 
-  if (requestingUser.role === 'AGENT' && !ownsQuote(quote, requestingUser)) {
+  if (requestingUser.role === 'AGENT' && quote.assignedToId !== null && !ownsQuote(quote, requestingUser)) {
     throw new Error('Unauthorized access to this quote');
   }
 
@@ -1132,11 +1208,6 @@ const recallQuote = async (id, requestingUser) => {
     }
   });
 
-  const updatedCostItems = mode === 'SIMPLE'
-    ? (updatedQuote.items || [])
-    : (updatedQuote.sections || []).flatMap(s => s.items || []);
-  await syncQuoteCostHistory(updatedQuote, updatedCostItems, requestingUser);
-
   if (quote.dealId) {
     await autoTransitionDealStage(quote.dealId, 'Negotiation');
   }
@@ -1166,8 +1237,7 @@ const quoteDocumentContext = async (quote) => {
     phone: c?.phone || lead?.phone || null,
     email: c?.email || lead?.email || null
   };
-  const currencies = await require('./settings.service').getCurrencies().catch(() => []);
-  const currency = (currencies.find(x => x.isDefault) || currencies[0] || { code: 'AED' }).code;
+  const currency = quote.currency || (await loadMoney(prisma)).codeFor(quote.branchId);
   const terms = c?.paymentTerms && c.paymentTerms !== 'Net 30' ? c.paymentTerms : null;
   const company = require('./companyProfile.service');
   const issuer = await company.getProfile();
@@ -1204,6 +1274,8 @@ module.exports = {
   acceptQuote,
   convertToOrder,
   markQuoteSent,
+  assignQuote,
+  getDefaultOwner,
   reorderSections,
   deleteQuote,
   recallQuote

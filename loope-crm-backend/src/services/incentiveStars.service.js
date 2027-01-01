@@ -26,7 +26,7 @@ const DEFAULT_CONFIG = {
         LEAD_FOLLOWUP: { enabled: true, points: 1, dailyCap: 3, label: 'Lead Follow-up', description: 'Points per lead follow-up logged' },
         DEAL_CREATED: { enabled: true, points: 2, dailyCap: 4, label: 'Deal Qualified', description: 'Points when creating a sales deal from a lead' },
         QUOTE_SENT: { enabled: true, points: 1, dailyCap: 5, label: 'Quote Shared', description: 'Points when marking a quotation as sent' },
-        QUOTE_HIGH_MARGIN: { enabled: true, points: 2, threshold: 20, label: 'Healthy Margin Quote Accepted', description: 'Bonus when accepted quote margin meets threshold (%)' },
+        QUOTE_HIGH_MARGIN: { enabled: true, points: 2, threshold: 20, label: 'Healthy Margin Quote Accepted', description: 'Bonus when accepted quote margin meets threshold (%). Every item needs a cost' },
         POC_COMPLETED: { enabled: true, points: 3, label: 'POC Completed', description: 'Points when completing a Proof of Concept' },
         ORDER_CLOSED: { enabled: true, points: 5, label: 'Sales Order Closed', description: 'Points when converting an accepted quote to a Sales Order' },
         ORDER_HIGH_VALUE: { enabled: true, points: 3, threshold: 10000, label: 'High-Value Order Bonus', description: 'Extra stars when closed Sales Order meets value threshold' },
@@ -301,7 +301,8 @@ async function awardForEvent({ userId, role, branchId, ruleKey, title, sourceTyp
         title: String(title || rule.label).slice(0, 180),
         sourceType: sourceType || null,
         sourceId: sourceId || null,
-        dedupeKey: dedupeKey || null
+        dedupeKey: dedupeKey || null,
+        createdAt: now // same clock as the daily-cap check above
       }
     });
   } catch (err) {

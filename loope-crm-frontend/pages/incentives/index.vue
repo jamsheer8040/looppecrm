@@ -20,14 +20,7 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-2.5">
-        <select
-          v-model="selectedQuarter"
-          class="bg-white border border-crm-border rounded-xl px-3.5 py-2 text-sm font-bold text-crm-text focus:outline-none focus:border-crm-accent"
-          data-quarter-select
-          @change="reloadAll"
-        >
-          <option v-for="q in quarterOptions" :key="q" :value="q">{{ q }}</option>
-        </select>
+        <UiSelect v-model="selectedQuarter" class="!w-36 font-bold" aria-label="Quarter" :options="quarterOptions.map(q => ({ label: q, value: q }))" data-quarter-select @update:model-value="reloadAll" />
 
         <UiButton v-if="canConfigure" variant="secondary" @click="navigateTo('/settings?tab=incentives')">
           <template #leading><SlidersHorizontal class="w-4 h-4" /></template>
@@ -177,26 +170,16 @@
             class="w-full bg-white border border-crm-border rounded-xl pl-9 pr-3 py-2 text-sm focus:outline-none focus:border-crm-accent"
           />
         </div>
-        <select
+        <UiSelect
           v-model="roleFilter"
-          class="bg-white border border-crm-border rounded-xl px-3 py-2 text-sm font-medium text-crm-text focus:outline-none focus:border-crm-accent"
-        >
-          <option value="">All Roles</option>
-          <option value="AGENT">Sales Agent</option>
-          <option value="ENGINEER">Service Engineer</option>
-          <option value="EXTERNAL_ENGINEER">External Engineer</option>
-          <option value="MANAGER">Manager</option>
-          <option value="ADMIN">Branch Admin</option>
-          <option value="SUPER">Super Admin</option>
-        </select>
-        <select
-          v-model="eligibilityFilter"
-          class="bg-white border border-crm-border rounded-xl px-3 py-2 text-sm font-medium text-crm-text focus:outline-none focus:border-crm-accent"
-        >
-          <option value="ALL">All Statuses</option>
-          <option value="ELIGIBLE">Eligible Only</option>
-          <option value="NOT_ELIGIBLE">Below Gate Only</option>
-        </select>
+          class="!w-44"
+          aria-label="Role"
+          :options="[
+            { label: 'All Roles', value: '' }, { label: 'Sales Agent', value: 'AGENT' }, { label: 'Service Engineer', value: 'ENGINEER' }, { label: 'External Engineer', value: 'EXTERNAL_ENGINEER' },
+            { label: 'Manager', value: 'MANAGER' }, { label: 'Branch Admin', value: 'ADMIN' }, { label: 'Super Admin', value: 'SUPER' }
+          ]"
+        />
+        <UiSelect v-model="eligibilityFilter" class="!w-44" aria-label="Eligibility" :options="[{ label: 'All Statuses', value: 'ALL' }, { label: 'Eligible Only', value: 'ELIGIBLE' }, { label: 'Below Gate Only', value: 'NOT_ELIGIBLE' }]" />
       </div>
 
       <div class="flex items-center gap-4 text-xs font-semibold text-crm-muted">
@@ -342,12 +325,7 @@
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="block text-xs font-bold text-crm-text-secondary mb-1">Month</label>
-            <select
-              v-model="adjustForm.monthKey"
-              class="w-full bg-white border border-crm-border rounded-lg px-3 py-2 text-sm font-semibold focus:outline-none focus:border-crm-accent"
-            >
-              <option v-for="m in (overview?.months || [])" :key="m" :value="m">{{ m }}</option>
-            </select>
+            <UiSelect v-model="adjustForm.monthKey" aria-label="Month" :options="(overview?.months || []).map(m => ({ label: m, value: m }))" />
           </div>
           <div>
             <label class="block text-xs font-bold text-crm-text-secondary mb-1">Stars (+ / −)</label>

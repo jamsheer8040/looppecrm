@@ -113,6 +113,7 @@ async function save() {
   saving.value = true; saveError.value = '';
   try {
     apply(await api.put('/settings/company', { ...form, vatRate: Number(form.vatRate) }));
+    useState('company-vat-rate').value = Number(form.vatRate);
     toast.showSuccess('Company settings saved');
   } catch (err) {
     saveError.value = err.data?.message || 'Could not save company settings.';

@@ -19,7 +19,7 @@
           <input
             v-model.number="form.unitCost"
             type="number"
-            step="0.01"
+            step="any"
             min="0"
             class="w-full bg-white border border-crm-border rounded-lg px-2.5 py-1.5 text-sm font-bold text-crm-text text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-crm-accent/20 focus:border-crm-accent"
             data-cost-map-unit-cost

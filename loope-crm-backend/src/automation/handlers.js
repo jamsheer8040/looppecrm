@@ -91,9 +91,10 @@ const registerHandlers = (eventBus) => {
   // ON ORDER_DELIVERED
   eventBus.on(Triggers.ORDER_DELIVERED, async ({ order, deal }) => {
     try {
-      if (deal && deal.ownerId) {
+      const person = order.assignedToId || deal?.ownerId;
+      if (person) {
         await actions.notifyUser(
-          deal.ownerId, 
+          person, 
           `Order ${order.orderNumber} delivered. Follow up with customer.`, 
           'ORDER_DELIVERED'
         );

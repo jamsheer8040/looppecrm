@@ -5,21 +5,24 @@ const path = require('node:path');
 const defaultIssuer = require('../../assets/purchase-issuer.json');
 const DEFAULT_LOGO = path.resolve(__dirname, '../../assets/po-reference-logo.png');
 const { amountInWords } = require('./purchasePdf');
+const { afterDiscount, roundTo } = require('./quoteDiscount');
+const { decimalsOf } = require('./quoteCurrency');
 
 const date = value => value ? new Date(value).toLocaleDateString('en-GB', { timeZone: 'Asia/Dubai', day: '2-digit', month: 'short', year: 'numeric' }) : '-';
 const longDateValue = value => value ? new Date(value).toLocaleDateString('en-GB', { timeZone: 'Asia/Dubai', day: 'numeric', month: 'long', year: 'numeric' }) : '-';
-const amount = value => Number(value || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const round2 = value => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+const amountIn = decimals => value => Number(value || 0).toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 
 // One PDF line per quote item; group-priced sections keep each item on its own line with a shared group total across the rows.
-function quoteLines(quote, vatRate) {
+// decimals: of the currency the customer sees (OMR has 3).
+function quoteLines(quote, vatRate, decimals = 2) {
+  const pick = (record, own, company) => Number((quote.currency ? record[own] : record[company]) || 0);
   const raw = [];
-  const fromItem = item => ({ name: item.productName, sku: item.sku || item.product?.sku || '', description: item.description || '', quantity: Number(item.quantity) || 0, net: Number(item.totalPrice || 0) });
+  const fromItem = item => ({ name: item.productName, sku: item.sku || item.product?.sku || '', description: item.description || '', quantity: Number(item.quantity) || 0, net: pick(item, 'currencyTotalPrice', 'totalPrice') });
   if (quote.mode === 'SECTIONED') {
     for (const section of quote.sections || []) {
       if (section.pricingMode === 'GROUP_PRICE') {
         const items = section.items || [];
-        const groupNet = Number(section.groupPrice || 0);
+        const groupNet = pick(section, 'currencyGroupPrice', 'groupPrice');
         if (items.length === 0) {
           raw.push({ name: section.title || 'Group item', sku: '', description: '', quantity: 1, net: groupNet, groupSpan: 1, isGroupPrice: true, section: section.title });
         } else {
@@ -40,9 +43,11 @@ function quoteLines(quote, vatRate) {
   } else {
     (quote.items || []).forEach(item => raw.push({ ...fromItem(item), groupSpan: 1, isGroupPrice: false }));
   }
-  return raw.map(line => {
+  // Prices shown are after every discount: the item's own and the global one.
+  return raw.map(entry => {
+    const line = { ...entry, net: afterDiscount(entry.net, quote.globalDiscount, decimals) };
     const groupSpan = line.groupSpan !== undefined ? line.groupSpan : 1;
-    const vat = groupSpan === 0 ? 0 : round2(line.net * vatRate / 100);
+    const vat = groupSpan === 0 ? 0 : roundTo(line.net * vatRate / 100, decimals);
     // Unit price shown after any line discount, so Qty × Unit Price equals the line's net value.
     // For group-priced sections, unitPrice holds the fixed section group price on the first row.
     const unitPrice = groupSpan === 0
@@ -50,7 +55,7 @@ function quoteLines(quote, vatRate) {
       : line.isGroupPrice
         ? line.net
         : (line.quantity ? line.net / line.quantity : line.net);
-    return { ...line, unitPrice, vatRate, vat, total: round2(line.net + vat), groupSpan };
+    return { ...line, unitPrice, vatRate, vat, total: roundTo(line.net + vat, decimals), groupSpan };
   });
 }
 
@@ -100,10 +105,11 @@ function renderChunkedPdfRows(doc, bottom, header, lines, measureRow, renderSlic
 // Everything the quotation shows, shared by the PDF and the on-screen view so they never disagree.
 function quoteDocument(quote, { customer, currency = 'AED', paymentTerms, issuer = defaultIssuer } = {}) {
   const vatRate = Number(issuer.vatRate ?? 5);
-  const lines = quoteLines(quote, vatRate);
-  const subtotal = round2(lines.reduce((s, l) => s + l.net, 0));
-  const vatTotal = round2(lines.reduce((s, l) => s + l.vat, 0));
-  const total = round2(subtotal + vatTotal);
+  const decimals = decimalsOf(currency);
+  const lines = quoteLines(quote, vatRate, decimals);
+  const subtotal = roundTo(lines.reduce((s, l) => s + l.net, 0), decimals);
+  const vatTotal = roundTo(lines.reduce((s, l) => s + l.vat, 0), decimals);
+  const total = roundTo(subtotal + vatTotal, decimals);
   const tc = quote.termsConfig && typeof quote.termsConfig === 'object' ? quote.termsConfig : null;
   const commercialTerms = tc
     ? [
@@ -132,8 +138,8 @@ function quoteDocument(quote, { customer, currency = 'AED', paymentTerms, issuer
     issuer: { name: issuer.name, address: issuer.address, officeAddress: issuer.officeAddress || issuer.address, phone: issuer.phone, trn: issuer.trn, website: issuer.website },
     customer: { ...customer, lines: [customer.name, customer.contact, customer.address, customer.phone ? `Tel: ${customer.phone}` : null, customer.email, customer.trn ? `TRN: ${customer.trn}` : null].filter(Boolean) },
     details: [['Quotation No', quote.quoteNumber], ['Quotation Date', date(quote.createdAt)], ['Valid Until', date(quote.validUntil)], ['Reference', quote.deal?.title || '-'], ['Payment Terms', activePaymentTerms || '-'], ['Currency', currency]],
-    currency, vatRate, lines, subtotal, vatTotal, total,
-    amountInWords: amountInWords(total.toFixed(2), currency),
+    currency, decimals, vatRate, lines, subtotal, vatTotal, total,
+    amountInWords: amountInWords(total.toFixed(decimals), currency, decimals),
     terms,
     commercialTerms,
     bank: [['Bank', issuer.bankName], ['Account Name', issuer.bankAccountName], ['Account No', issuer.bankAccountNumber], ['IBAN', issuer.bankIban], ['SWIFT', issuer.bankSwift]].filter(([, v]) => v)
@@ -142,6 +148,7 @@ function quoteDocument(quote, { customer, currency = 'AED', paymentTerms, issuer
 
 function quotePdf(quote, { customer, currency = 'AED', paymentTerms, issuer = defaultIssuer, logo = DEFAULT_LOGO } = {}) {
   const data = quoteDocument(quote, { customer, currency, paymentTerms, issuer });
+  const amount = amountIn(data.decimals);
   const { vatRate, lines, subtotal, vatTotal, total } = data;
 
   return new Promise((resolve, reject) => {
@@ -279,6 +286,7 @@ function quotePdf(quote, { customer, currency = 'AED', paymentTerms, issuer = de
 
 function classicQuotePdf(quote, { customer, currency = 'AED', paymentTerms, issuer = defaultIssuer, logo = DEFAULT_LOGO } = {}) {
   const data = quoteDocument(quote, { customer, currency, paymentTerms, issuer });
+  const amount = amountIn(data.decimals);
   const { vatRate, lines, subtotal, vatTotal, total } = data;
 
   return new Promise((resolve, reject) => {
@@ -439,6 +447,7 @@ function classicQuotePdf(quote, { customer, currency = 'AED', paymentTerms, issu
 
 function regularQuotePdf(quote, { customer, currency = 'AED', paymentTerms, issuer = defaultIssuer, logo = DEFAULT_LOGO } = {}) {
   const data = quoteDocument(quote, { customer, currency, paymentTerms, issuer });
+  const amount = amountIn(data.decimals);
   const { vatRate, lines, subtotal, vatTotal, total } = data;
   const longDate = value => value ? new Date(value).toLocaleDateString('en-GB', { timeZone: 'Asia/Dubai', day: 'numeric', month: 'long', year: 'numeric' }) : '-';
 

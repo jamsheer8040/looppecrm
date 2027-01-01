@@ -37,10 +37,10 @@
             <td class="p-3"><span class="text-xs font-semibold px-2 py-1 rounded-full" :class="contractStatus(c.displayStatus).cls">{{ contractStatus(c.displayStatus).label }}</span></td>
             <td class="p-3">
               <p class="text-xs text-crm-text-secondary">{{ callsText(c.usage) }}</p>
-              <div v-if="c.usage.callsPercent != null" class="h-1.5 bg-crm-raised rounded-full mt-1 overflow-hidden"><div class="h-full rounded-full" :class="c.usage.callsPercent >= 80 ? 'bg-rose-500' : 'bg-crm-accent'" :style="{ width: `${Math.max(c.usage.callsPercent, 2)}%` }" /></div>
+              <div v-if="c.usage.limitPercent != null" class="h-1.5 bg-crm-raised rounded-full mt-1 overflow-hidden"><div class="h-full rounded-full" :class="c.usage.limitPercent >= 80 ? 'bg-rose-500' : 'bg-crm-accent'" :style="{ width: `${Math.max(c.usage.limitPercent, 2)}%` }" /></div>
             </td>
             <td class="p-3 text-xs text-crm-text-secondary">{{ c.usage.ppmDone }} / {{ c.usage.ppmPlanned }} done<span v-if="c.usage.ppmOverdue" class="block text-rose-600">{{ c.usage.ppmOverdue }} overdue</span></td>
-            <td class="p-3 text-crm-text-secondary">{{ c.owner?.name }}</td>
+            <td class="p-3 text-crm-text-secondary">{{ c.owner?.name || 'Unassigned' }}</td>
           </tr>
         </tbody>
       </table>

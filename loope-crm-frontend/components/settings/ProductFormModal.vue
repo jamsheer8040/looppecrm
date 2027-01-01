@@ -34,14 +34,18 @@
         <UiInput
           v-model.number="form.unitPrice"
           type="number"
-          label="Sales Price"
+          step="any"
+          min="0"
+          :label="`Sales Price (${currency})`"
           placeholder="0.00"
           required
         />
         <UiInput
           v-model.number="form.unitCost"
           type="number"
-          label="Cost Price (Internal)"
+          step="any"
+          min="0"
+          :label="`Cost Price (Internal, ${currency})`"
           placeholder="0.00"
         />
       </div>
@@ -125,6 +129,7 @@ const form = reactive({
 });
 
 const isEditing = computed(() => !!props.product);
+const currency = computed(() => useCurrencyStore().codeFor(props.product?.branchId));
 const isValid = computed(() => form.name.trim() && form.unitPrice >= 0);
 
 watch(() => props.modelValue, (isOpen) => {

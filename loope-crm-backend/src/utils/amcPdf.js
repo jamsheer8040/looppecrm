@@ -1,12 +1,13 @@
 // AMC contract and utilisation statement PDFs (A4), in the same style as the quotation.
 const PDFDocument = require('pdfkit');
 const path = require('node:path');
+const { decimalsOf } = require('./quoteCurrency');
 const defaultIssuer = require('../../assets/purchase-issuer.json');
 const DEFAULT_LOGO = path.resolve(__dirname, '../../assets/po-reference-logo.png');
 
 const ink = '#1c2c35', muted = '#7b8a93', teal = '#087f89', pale = '#f2f4f6', headBg = '#d6e8f5', line = '#dde3e7';
 const date = v => v ? new Date(v).toLocaleDateString('en-GB', { timeZone: 'UTC', day: '2-digit', month: 'short', year: 'numeric' }) : '-';
-const amount = v => Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const amount = (v, currency) => { const d = decimalsOf(currency); return Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }); };
 const COVERAGE = { COMPREHENSIVE: 'Comprehensive (parts included)', NON_COMPREHENSIVE: 'Non-comprehensive (parts excluded)' };
 const BILLING = { ONE_TIME: 'One-time', MONTHLY: 'Monthly', QUARTERLY: 'Quarterly', HALF_YEARLY: 'Half-yearly', YEARLY: 'Yearly' };
 const TYPE = { AMC_CALL: 'Call', PPM: 'Preventive visit' };
@@ -80,7 +81,7 @@ function contractPdf({ contract: c, usage, currency = 'AED', issuer = defaultIss
   const { doc, text } = setup(`AMC Contract ${c.contractNumber}`, { issuer });
   const done = finish(doc);
   parties(doc, text, c, [['Contract No', c.contractNumber], ['Period', `${date(c.startDate)} – ${date(c.endDate)}`], ['Coverage', c.coverage === 'COMPREHENSIVE' ? 'Comprehensive' : 'Non-comprehensive'],
-    ['Contract value', `${currency} ${amount(c.contractValue)}`], ['Billing', BILLING[c.billingPlan] || c.billingPlan], ['Account owner', c.owner?.name || '-']]);
+    ['Contract value', `${currency} ${amount(c.contractValue, currency)}`], ['Billing', BILLING[c.billingPlan] || c.billingPlan], ['Account owner', c.owner?.name || '-']]);
   text(c.title, 40, doc.y, 515, 12, ink, 'left', true); doc.y += 6;
 
   section(doc, text, 'ENTITLEMENT');
@@ -99,7 +100,7 @@ function contractPdf({ contract: c, usage, currency = 'AED', issuer = defaultIss
     ['Preventive maintenance visits', c.ppmVisits ? `${c.ppmVisits} planned visits` : 'None'],
     ['Response and resolution', sla],
     ['Coverage hours', hours],
-    ...(c.extraCallRate != null ? [['Calls beyond the allowance', `${currency} ${amount(c.extraCallRate)} per call`]] : [])
+    ...(c.extraCallRate != null ? [['Calls beyond the allowance', `${currency} ${amount(c.extraCallRate, currency)} per call`]] : [])
   ]);
 
   if (c.assets?.length) {
@@ -141,8 +142,8 @@ function statementPdf({ contract: c, usage, calls = [], currency = 'AED', issuer
   };
   // Summary tiles
   const tiles = [
-    ['REMOTE SUPPORT', fmtSummary(usage.remote)],
-    ['ONSITE SUPPORT', fmtSummary(usage.onsite)],
+    [usage.remote?.unit === 'SHARED' ? 'REMOTE (SHARED LIMIT)' : 'REMOTE SUPPORT', fmtSummary(usage.remote)],
+    [usage.onsite?.unit === 'SHARED' ? 'ONSITE (SHARED LIMIT)' : 'ONSITE SUPPORT', fmtSummary(usage.onsite)],
     ['PREVENTIVE VISITS', `${usage.ppmDone} of ${usage.ppmPlanned} done`],
     ['BILLABLE EXTRAS', String(usage.callsBillable || 0)]
   ];

@@ -1,6 +1,16 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
-const { branchFilter } = require('../utils/branchScope');
+const { branchFilter, resolveActiveBranchId } = require('../utils/branchScope');
+const { loadMoney } = require('../utils/branchCurrency');
+const { MARGIN_SELECT, marginSummary } = require('../utils/orderMargin');
+
+// Same rule as the app: the "View Financial Amounts & Margins" privilege.
+async function canViewFinancials(user) {
+  if (['SUPER', 'ADMIN', 'MANAGER'].includes(user.role)) return true;
+  if (['ENGINEER', 'EXTERNAL_ENGINEER'].includes(user.role)) return false;
+  const { effectivePermissions } = await require('./privilege.service').getUserPermissions(user.id);
+  return effectivePermissions?.orders?.view_financials === true;
+}
 
 const DUBAI_OFFSET_MS = 4 * 3600000;
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -76,6 +86,8 @@ const getSummary = async (requestingUser, req = null, options = {}) => {
     options.anchor ?? req?.query?.anchor,
     options.now
   );
+  const money = await loadMoney(prisma);
+  const view = money.view(resolveActiveBranchId(requestingUser, req)); // all branches: in the company currency
   const createdFilter = periodInfo.start && periodInfo.end
     ? { createdAt: { gte: periodInfo.start, lt: periodInfo.end } }
     : {};
@@ -112,7 +124,8 @@ const getSummary = async (requestingUser, req = null, options = {}) => {
   };
 
   // 2. Deal Stats
-  const dealAggr = await prisma.deal.aggregate({
+  const dealAggr = await prisma.deal.groupBy({
+    by: ['branchId'],
     where: ownerWhere,
     _count: { id: true },
     _sum: { value: true }
@@ -127,32 +140,33 @@ const getSummary = async (requestingUser, req = null, options = {}) => {
   // Calculate weighted value
   const dealsForWeighted = await prisma.deal.findMany({
     where: { ...ownerWhere, status: 'OPEN' },
-    select: { value: true, probability: true }
+    select: { branchId: true, value: true, probability: true }
   });
 
-  const weightedValue = dealsForWeighted.reduce((acc, curr) => {
-    return acc + (Number(curr.value) * (curr.probability / 100));
-  }, 0);
+  const weightedValue = view.sum(dealsForWeighted, d => Number(d.value) * (d.probability / 100));
 
   const deals = {
-    total: dealAggr._count.id,
+    total: dealAggr.reduce((n, d) => n + d._count.id, 0),
     open: dealStatusStats.find(s => s.status === 'OPEN')?._count.id || 0,
     won: dealStatusStats.find(s => s.status === 'WON')?._count.id || 0,
     lost: dealStatusStats.find(s => s.status === 'LOST')?._count.id || 0,
-    totalValue: Number(dealAggr._sum.value || 0),
-    weightedValue: Number(weightedValue.toFixed(2))
+    totalValue: view.sum(dealAggr, d => d._sum.value),
+    weightedValue
   };
 
   // 3. Order Stats & Sales Performance
   const orderWhere = { 
     ...filter,
     ...createdFilter,
-    ...(isAgent ? { deal: { ownerId: requestingUser.id } } : {})
+    ...(isAgent ? { AND: [{ OR: [{ assignedToId: requestingUser.id }, { deal: { ownerId: requestingUser.id } }, { quote: { OR: [{ createdById: requestingUser.id }, { assignedToId: requestingUser.id }] } }] }] } : {})
   };
   
-  const orderAggr = await prisma.salesorder.aggregate({
-    where: orderWhere,
-    _count: { id: true },
+  // Cancelled orders stay in the counts and lists but are not revenue.
+  const revenueWhere = { ...orderWhere, status: { not: 'CANCELLED' } };
+
+  const orderAggr = await prisma.salesorder.groupBy({
+    by: ['branchId'],
+    where: revenueWhere,
     _sum: { totalAmount: true }
   });
 
@@ -162,31 +176,29 @@ const getSummary = async (requestingUser, req = null, options = {}) => {
     _count: { id: true }
   });
 
-  const totalSales = Number(orderAggr._sum.totalAmount || 0);
+  const totalSales = view.sum(orderAggr, o => o._sum.totalAmount);
 
-  // Calculate Margin Earned & Margin % from sales order data
-  const orderItems = await prisma.orderitem.findMany({
-    where: { salesorder: orderWhere },
-    select: { unitPrice: true, quantity: true, totalPrice: true }
-  });
+  const orderCount = orderStatusStats.reduce((sum, s) => sum + s._count.id, 0);
 
-  const marginEarned = totalSales > 0 ? Math.round(totalSales * 0.28) : 0;
-  const marginPercent = totalSales > 0 ? 28.0 : 0;
-  const salesTarget = periodInfo.type === 'YEARLY' ? 1200000 : periodInfo.type === 'QUARTERLY' ? 300000 : 100000;
+  // Margin comes from the costs on each order's quotation, for people allowed to see it
+  const margin = await canViewFinancials(requestingUser)
+    ? { marginVisible: true, ...marginSummary(await prisma.salesorder.findMany({ where: revenueWhere, select: MARGIN_SELECT }), view) }
+    : { marginVisible: false };
+  // The fixed target is in the company currency.
+  const salesTarget = view.round(money.convert(periodInfo.type === 'YEARLY' ? 1200000 : periodInfo.type === 'QUARTERLY' ? 300000 : 100000, money.company, view.code));
   const targetAchievedPercent = salesTarget > 0 ? Number(((totalSales / salesTarget) * 100).toFixed(1)) : 0;
 
   const salesPerformance = {
     totalRevenue: totalSales,
-    marginEarned,
-    marginPercent,
+    ...margin,
     target: salesTarget,
     achieved: totalSales,
     targetAchievedPercent
   };
 
   const orders = {
-    total: orderAggr._count.id,
-    active: orderAggr._count.id - (orderStatusStats.find(s => s.status === 'COMPLETED')?._count.id || 0) - (orderStatusStats.find(s => s.status === 'CANCELLED')?._count.id || 0),
+    total: orderCount,
+    active: orderCount - (orderStatusStats.find(s => s.status === 'COMPLETED')?._count.id || 0) - (orderStatusStats.find(s => s.status === 'CANCELLED')?._count.id || 0),
     completed: orderStatusStats.find(s => s.status === 'COMPLETED')?._count.id || 0,
     totalRevenue: totalSales
   };
@@ -236,15 +248,18 @@ const getSummary = async (requestingUser, req = null, options = {}) => {
     include: {
       deal: {
         where: ownerWhere,
-        select: { value: true }
+        select: { branchId: true, value: true }
       }
     }
   });
 
-  const pipeline = stages.map(s => ({
-    stageName: s.name,
-    dealCount: s.deal.length,
-    stageValue: s.deal.reduce((acc, curr) => acc + Number(curr.value), 0)
+  // Each branch has its own stages; over all branches the same stage is shown once.
+  const stageDeals = new Map();
+  for (const s of stages) stageDeals.set(s.name, [...(stageDeals.get(s.name) || []), ...s.deal]);
+  const pipeline = [...stageDeals].map(([stageName, deals]) => ({
+    stageName,
+    dealCount: deals.length,
+    stageValue: view.sum(deals, d => d.value)
   }));
 
   // 7. Recent Orders (Last 5)
@@ -278,6 +293,7 @@ const getSummary = async (requestingUser, req = null, options = {}) => {
 
   return {
     period: periodInfo,
+    currency: view.code,
     leads,
     deals,
     orders,
@@ -293,7 +309,11 @@ const getSummary = async (requestingUser, req = null, options = {}) => {
 /**
  * Get Cross-Branch Summary (SUPER only)
  */
+// Each branch in its own currency; the totals in the company currency.
 const getSuperSummary = async () => {
+  const money = await loadMoney(prisma);
+  const company = money.view('all');
+  const byBranch = rows => rows.map(r => ({ ...r, branchId: r.id }));
   const branches = await prisma.branch.findMany({
     where: { isActive: true },
     orderBy: { name: 'asc' }
@@ -324,6 +344,7 @@ const getSuperSummary = async () => {
       name: branch.name,
       code: branch.code,
       color: branch.color,
+      currency: money.codeFor(branch.id),
       leads: leadCount,
       dealsValue: Number(dealAggr._sum.value || 0),
       revenue: Number(orderAggr._sum.totalAmount || 0),
@@ -333,8 +354,8 @@ const getSuperSummary = async () => {
 
   const totals = {
     leads: branchPerformance.reduce((acc, curr) => acc + curr.leads, 0),
-    deals: branchPerformance.reduce((acc, curr) => acc + curr.dealsValue, 0),
-    revenue: branchPerformance.reduce((acc, curr) => acc + curr.revenue, 0)
+    deals: company.sum(byBranch(branchPerformance), b => b.dealsValue),
+    revenue: company.sum(byBranch(branchPerformance), b => b.revenue)
   };
 
   return {

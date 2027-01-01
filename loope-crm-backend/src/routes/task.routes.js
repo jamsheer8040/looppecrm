@@ -21,7 +21,6 @@ router.post(
   authenticate,
   [
     body('title').notEmpty().withMessage('Title is required'),
-    body('assignedToId').notEmpty().withMessage('Assigned User ID is required'),
     body('priority').optional().isIn(['LOW', 'MEDIUM', 'HIGH']),
     body('dueDate').optional().isISO8601().withMessage('Invalid date format')
   ],

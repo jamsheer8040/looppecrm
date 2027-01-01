@@ -17,6 +17,9 @@ const prisma = new PrismaClient({ datasources: { db: { url: dbUrl } } });
 async function clearTransactions() {
   // Delete in foreign-key-safe order
   await prisma.notification.deleteMany();
+  await prisma.transferrequest.deleteMany();
+  await prisma.flagaction.deleteMany();
+  await prisma.flag.deleteMany();
   await prisma.activity.deleteMany();
   await prisma.task.deleteMany();
 
@@ -122,7 +125,7 @@ async function main() {
       lastName: 'Al-Nuaimi',
       email: 'khalid@dans.ae',
       phone: '+971501112233',
-      normalizedPhone: '971501112233',
+      normalizedPhone: '+971501112233',
       city: 'Dubai',
       country: 'UAE',
       status: 'QUALIFIED',
@@ -155,7 +158,7 @@ async function main() {
       lastName: 'Hassan',
       email: 'sara@emirateslogistics.ae',
       phone: '+971504445566',
-      normalizedPhone: '971504445566',
+      normalizedPhone: '+971504445566',
       city: 'Jebel Ali, Dubai',
       country: 'UAE',
       status: 'QUALIFIED',
@@ -188,7 +191,7 @@ async function main() {
       lastName: 'Farooq',
       email: 'omar@alnoormed.ae',
       phone: '+971527778899',
-      normalizedPhone: '971527778899',
+      normalizedPhone: '+971527778899',
       city: 'Abu Dhabi',
       country: 'UAE',
       status: 'QUALIFIED',
@@ -221,7 +224,7 @@ async function main() {
       lastName: 'Karim',
       email: 'nadia@horizonretail.ae',
       phone: '+971559990011',
-      normalizedPhone: '971559990011',
+      normalizedPhone: '+971559990011',
       city: 'Sharjah',
       country: 'UAE',
       status: 'QUALIFIED',
@@ -240,7 +243,7 @@ async function main() {
         lastName: 'Al-Maktoum',
         email: 'faisal@gulfoasis.ae',
         phone: '+971502223344',
-        normalizedPhone: '971502223344',
+        normalizedPhone: '+971502223344',
         city: 'Dubai',
         country: 'UAE',
         status: 'NEW',
@@ -255,7 +258,7 @@ async function main() {
         lastName: 'Ahmed',
         email: 'bilal@desertstar.ae',
         phone: '+971568887766',
-        normalizedPhone: '971568887766',
+        normalizedPhone: '+971568887766',
         city: 'Ajman',
         country: 'UAE',
         status: 'CONTACTED',

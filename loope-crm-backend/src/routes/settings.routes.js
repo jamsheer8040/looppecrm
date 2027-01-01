@@ -4,7 +4,10 @@ const { authenticate, authorize } = require('../middleware/auth.middleware');
 
 const router = express.Router();
 
-// All settings routes are Admin only
+// Every signed-in user reads the currency list: screens need it to show amounts and price quotations.
+router.get('/currencies', authenticate, settingsController.getCurrencies);
+
+// All other settings routes are Admin only
 router.use(authenticate, authorize('ADMIN'));
 
 /**
@@ -19,7 +22,6 @@ router.delete('/whatsapp/disconnect', settingsController.disconnectWhatsApp);
 /**
  * Currency Configuration
  */
-router.get('/currencies', settingsController.getCurrencies);
 router.post('/currencies', settingsController.saveCurrencies);
 
 /**

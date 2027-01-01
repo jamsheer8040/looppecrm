@@ -58,9 +58,7 @@
         <label class="text-[10px] font-bold uppercase text-crm-muted tracking-widest pl-1">Assigned To</label>
         <UiSelect 
           v-model="form.assignedToId"
-          :options="userOptions"
-          placeholder="Select team member"
-          :disabled="loadingUsers"
+          :options="assignees.options.value"
         />
       </div>
 
@@ -103,8 +101,7 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue', 'saved']);
 
-const users = ref([]);
-const loadingUsers = ref(false);
+const assignees = useAssignees();
 const submitting = ref(false);
 
 const form = reactive({
@@ -118,24 +115,17 @@ const form = reactive({
 });
 
 const isEditing = computed(() => !!props.task);
-const isValid = computed(() => form.title.trim() && form.assignedToId);
-
-const userOptions = computed(() => {
-  return users.value.map(u => ({ label: u.name, value: u.id }));
-});
-
-onMounted(() => {
-  fetchUsers();
-});
+const isValid = computed(() => form.title.trim());
 
 watch(() => props.modelValue, (isOpen) => {
   if (isOpen) {
+    assignees.load();
     if (props.task) {
       form.title = props.task.title;
       form.description = props.task.description;
       form.priority = props.task.priority;
       form.dueDate = props.task.dueDate ? new Date(props.task.dueDate).toISOString().split('T')[0] : '';
-      form.assignedToId = props.task.assignedToId;
+      form.assignedToId = props.task.assignedToId || UNASSIGNED;
       form.dealId = props.task.dealId;
       form.salesOrderId = props.task.salesOrderId;
     } else {
@@ -151,22 +141,11 @@ watch(() => props.modelValue, (isOpen) => {
   }
 });
 
-const fetchUsers = async () => {
-  loadingUsers.value = true;
-  try {
-    const api = useApi();
-    const response = await api.get('/users');
-    users.value = response.data || response || [];
-  } finally {
-    loadingUsers.value = false;
-  }
-};
-
 const handleSubmit = async () => {
   submitting.value = true;
   try {
     const tasksStore = useTasksStore();
-    const payload = { ...form };
+    const payload = { ...form, assignedToId: assigneeValue(form.assignedToId) ?? null };
     if (isEditing.value) {
       await tasksStore.updateTask(props.task.id, payload);
     } else {
@@ -174,6 +153,8 @@ const handleSubmit = async () => {
     }
     emit('saved');
     emit('update:modelValue', false);
+  } catch (err) {
+    useToast().showError(err?.data?.message || 'Could not save the task');
   } finally {
     submitting.value = false;
   }

@@ -19,7 +19,8 @@
         </div>
       </div>
       
-      <div class="flex items-center gap-3">
+      <div class="flex flex-wrap items-center gap-3">
+        <UiFlag type="deal" :id="dealsStore.currentDeal.id" :label="dealsStore.currentDeal.title" />
         <PocsCreateButton source-type="DEAL" :source-id="dealsStore.currentDeal.id" />
         <TicketsCreateButton type="SITE_VISIT" field="dealId" :id="dealsStore.currentDeal.id" :label="dealsStore.currentDeal.title" text="Site Visit" />
         <UiButton 
@@ -76,7 +77,7 @@
           <UiCard class="bg-white border-l-4 border-l-crm-accent">
             <div class="space-y-1">
               <p class="text-[10px] font-bold text-crm-muted uppercase tracking-widest">Deal Value</p>
-              <h4 class="text-2xl font-bold text-crm-text">{{ formatCurrency(dealsStore.currentDeal.value, dealsStore.currentDeal.currency) }}</h4>
+              <h4 class="text-2xl font-bold text-crm-text">{{ formatCurrency(dealsStore.currentDeal.value) }}</h4>
             </div>
           </UiCard>
         </div>
@@ -110,7 +111,7 @@
                 </div>
                 <div class="flex items-center gap-6">
                   <div class="text-right">
-                    <p class="text-sm font-bold text-crm-text">{{ formatCurrency(quote.totalAmount) }}</p>
+                    <UiVatAmount :amount="quote.totalAmount" :quote="quote" align="right" class="text-sm font-bold text-crm-text mb-1" />
                     <UiBadge :status="quote.status" size="xs">{{ quote.status }}</UiBadge>
                   </div>
                   <ChevronRight class="w-4 h-4 text-crm-muted group-hover:text-crm-accent transition-colors" />
@@ -178,24 +179,9 @@
         </UiCard>
 
         <!-- Deal Owner -->
-        <UiCard title="Deal Ownership">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-3">
-              <UiAvatar :name="dealsStore.currentDeal.owner?.name" size="sm" />
-              <div>
-                <p class="text-xs font-bold text-crm-text">{{ dealsStore.currentDeal.owner?.name }}</p>
-                <p class="text-[9px] text-crm-muted font-bold uppercase">Account Executive</p>
-              </div>
-            </div>
-            <UiButton v-if="isAdminOrManager" variant="ghost" size="xs" @click="startReassigning">Reassign</UiButton>
-          </div>
-          <div v-if="isReassigning" class="mt-4 space-y-3 pt-4 border-t border-crm-border">
-            <UiSelect v-model="newOwnerId" :options="userOptions" placeholder="Select Agent" />
-            <div class="flex justify-end gap-2">
-              <UiButton variant="ghost" size="xs" @click="isReassigning = false">Cancel</UiButton>
-              <UiButton size="xs" @click="saveReassignee" :loading="reassigning">Save</UiButton>
-            </div>
-          </div>
+        <UiCard title="Deal Owner">
+          <UiAssigneePicker :person="dealsStore.currentDeal.owner" :can-change="isAdminOrManager" take-type="deal" :take-id="dealsStore.currentDeal.id" :save="saveOwner" @taken="dealsStore.fetchDealById(route.params.id)" />
+          <UiTransfer type="deal" :id="dealsStore.currentDeal.id" :owner-id="dealsStore.currentDeal.owner?.id" class="mt-3" @changed="dealsStore.fetchDealById(route.params.id)" />
         </UiCard>
 
         <!-- Notes Auto-save -->
@@ -232,7 +218,6 @@
       v-model="showQuoteModal"
       :deal-id="dealsStore.currentDeal.id"
       :deal="dealsStore.currentDeal"
-      :currency="currencyStore.currencyCode"
       @saved="dealsStore.fetchDealById($route.params.id)"
     />
     <TasksTaskFormModal
@@ -288,41 +273,9 @@ const reopening = ref(false);
 
 const isAdminOrManager = computed(() => ['SUPER', 'ADMIN', 'MANAGER'].includes(authStore.user?.role));
 
-const isReassigning = ref(false);
-const newOwnerId = ref('');
-const reassigning = ref(false);
-const users = ref([]);
-
-const userOptions = computed(() => {
-  return users.value.map(u => ({ label: u.name, value: u.id }));
-});
-
-const startReassigning = async () => {
-  isReassigning.value = true;
-  newOwnerId.value = dealsStore.currentDeal?.ownerId || '';
-  if (users.value.length === 0) {
-    try {
-      const api = useApi();
-      const res = await api.get('/users');
-      users.value = res.data || res;
-    } catch (err) {
-      console.error('Failed to load users', err);
-    }
-  }
-};
-
-const saveReassignee = async () => {
-  reassigning.value = true;
-  try {
-    await dealsStore.updateDeal(route.params.id, { ownerId: newOwnerId.value });
-    toast.showSuccess('Deal reassigned successfully');
-    isReassigning.value = false;
-    await dealsStore.fetchDealById(route.params.id);
-  } catch(err) {
-    toast.showError('Failed to reassign deal');
-  } finally {
-    reassigning.value = false;
-  }
+const saveOwner = async ownerId => {
+  await useApi().put(`/deals/${route.params.id}`, { ownerId });
+  await dealsStore.fetchDealById(route.params.id);
 };
 
 const weightedValue = computed(() => {
@@ -407,7 +360,7 @@ const navigateToLead = () => {
 };
 
 const formatCurrency = (value) => {
-  return currencyStore.formatCurrency(value);
+  return currencyStore.formatCurrency(value, currencyStore.codeFor(dealsStore.currentDeal?.branchId));
 };
 
 const formatDate = (date) => {

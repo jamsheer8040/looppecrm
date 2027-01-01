@@ -1,6 +1,7 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { branchFilter, getBranchId, assertBranchAccess } = require('../utils/branchScope');
+const { checkPerson, notifyAssigned } = require('../utils/assignee');
 
 /**
  * Create Task
@@ -11,18 +12,21 @@ const createTask = async (data, requestingUser) => {
     taskData.dueDate = new Date(taskData.dueDate);
   }
 
-  return await prisma.task.create({
-    data: {
-      ...taskData,
-      branchId: getBranchId(requestingUser, null, data.branchId)
-      // Ensure assignedToId is handled correctly from request vs profile if needed
-    },
+  const branchId = getBranchId(requestingUser, null, data.branchId);
+  // Nothing sent: the signed-in user. null: unassigned.
+  if (!taskData.assignedToId && taskData.assignedToId !== null) taskData.assignedToId = requestingUser?.id || null;
+  if (requestingUser && taskData.assignedToId !== requestingUser.id) await checkPerson(prisma, taskData.assignedToId, branchId);
+
+  const task = await prisma.task.create({
+    data: { ...taskData, branchId },
     include: {
       assignedTo: { select: { name: true } },
       deal: { select: { title: true } },
       salesorder: { select: { orderNumber: true } }
     }
   });
+  if (requestingUser) await notifyAssigned(task.assignedToId, requestingUser, 'Task assigned to you', task.title, task.id, 'TASK');
+  return task;
 };
 
 /**
@@ -42,7 +46,7 @@ const getTasks = async (params, requestingUser) => {
   if (requestingUser.role === 'AGENT') {
     where.AND.push({ assignedToId: requestingUser.id });
   } else if (assignedToId) {
-    where.AND.push({ assignedToId });
+    where.AND.push({ assignedToId: assignedToId === 'unassigned' ? null : assignedToId });
   }
 
   if (dealId) where.AND.push({ dealId });
@@ -69,10 +73,14 @@ const updateTask = async (id, data, requestingUser) => {
   if (!task) throw new Error('Task not found');
   assertBranchAccess(task, requestingUser);
 
-  return await prisma.task.update({
+  const changed = data.assignedToId !== undefined && data.assignedToId !== task.assignedToId;
+  if (changed && data.assignedToId !== requestingUser.id) await checkPerson(prisma, data.assignedToId, task.branchId);
+  const saved = await prisma.task.update({
     where: { id },
-    data
+    data: { ...data, ...(data.dueDate ? { dueDate: new Date(data.dueDate) } : data.dueDate === '' ? { dueDate: null } : {}) }
   });
+  if (changed) await notifyAssigned(data.assignedToId, requestingUser, 'Task assigned to you', task.title, id, 'TASK');
+  return saved;
 };
 
 /**

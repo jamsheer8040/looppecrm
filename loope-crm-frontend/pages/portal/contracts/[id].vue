@@ -30,7 +30,7 @@
           <p v-if="!c.calls.length" class="text-sm text-crm-muted">None yet.</p>
           <div v-for="t in c.calls" :key="t.id" class="text-sm border-b border-crm-border/60 pb-2 last:border-0">
             <NuxtLink :to="`/portal/tickets/${t.id}`" class="font-semibold hover:underline">{{ t.ticketNumber }}</NuxtLink>
-            <span class="text-crm-muted"> · {{ t.type === 'PPM' ? 'Preventive visit' : 'Call' }} · {{ t.statusLabel }}</span><span v-if="t.billable" class="text-xs text-amber-700"> · chargeable</span>
+            <span class="text-crm-muted"> · {{ t.type === 'PPM' ? 'Preventive visit' : t.callMode === 'ONSITE' ? 'Onsite call' : 'Remote call' }} · {{ t.statusLabel }}</span><span v-if="t.billable" class="text-xs text-amber-700"> · chargeable</span>
             <p class="text-xs text-crm-text-secondary">{{ t.title }}</p>
             <p v-for="v in t.visits" :key="v.id" class="text-xs text-crm-muted">Attended {{ day(v.at) }} by {{ v.engineer }} ·
               <button type="button" class="text-crm-accent hover:underline" @click="portalDownload(`/visits/${v.id}/report.pdf`, `Service_Report_${t.ticketNumber}.pdf`)">service report</button></p>
@@ -53,13 +53,16 @@
 </template>
 <script setup>
 import { ref, computed, onMounted } from 'vue';
+import { allowanceRows } from '~/utils/contracts';
 definePageMeta({ layout: 'portal', middleware: 'portal' });
 const api = usePortalApi(); const route = useRoute();
 const c = ref(null); const error = ref('');
 const STATUS = { ACTIVE: 'Active', EXPIRING: 'Ending soon', EXPIRED: 'Expired', RENEWED: 'Renewed' };
 const day = v => v ? new Date(v).toLocaleDateString('en-GB', { timeZone: 'UTC', day: '2-digit', month: 'short', year: 'numeric' }) : '';
-const tiles = computed(() => { const u = c.value.usage; return [
-  { label: 'Calls included', value: u.callsAllowed ?? 'Unlimited' }, { label: 'Calls used', value: u.callsUsed },
-  { label: 'Calls remaining', value: u.callsRemaining ?? 'Unlimited' }, { label: 'Preventive visits', value: `${u.ppmDone} / ${u.ppmPlanned}` }]; });
+const tiles = computed(() => {
+  const u = c.value.usage; const rows = allowanceRows(u); const ppm = { label: 'Preventive visits', value: `${u.ppmDone} / ${u.ppmPlanned}` };
+  if (rows.length === 1) return [{ label: 'Calls included', value: rows[0].allowed }, { label: 'Calls used', value: u.callsUsed }, { label: 'Calls remaining', value: rows[0].left }, ppm];
+  return [...rows.map(r => ({ label: `${r.label} left`, value: r.limited ? `${r.left} of ${r.allowed}` : 'Unlimited' })), { label: 'Calls used', value: u.callsUsed }, ppm];
+});
 onMounted(async () => { try { c.value = await api.get(`/contracts/${route.params.id}`); } catch (err) { error.value = err.data?.message || 'Could not load the contract'; } });
 </script>

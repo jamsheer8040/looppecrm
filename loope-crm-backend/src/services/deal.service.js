@@ -4,7 +4,10 @@ const eventBus = require('../utils/eventBus');
 const Triggers = require('../automation/triggers');
 
 const prisma = new PrismaClient();
-const { branchFilter, getBranchId, assertBranchAccess } = require('../utils/branchScope');
+const { branchFilter, resolveActiveBranchId, getBranchId, assertBranchAccess } = require('../utils/branchScope');
+const { usualOwner, setFirstOwner } = require('../utils/accountOwner');
+const { newAssignee, changeAssignee, notifyAssigned } = require('../utils/assignee');
+const { loadMoney } = require('../utils/branchCurrency');
 
 /**
  * Helper to calculate weighted value
@@ -19,6 +22,7 @@ const validateDealFields = data => {
     throw { message: 'Unsupported deal field', statusCode: 400 };
   }
   for (const key of ['leadId', 'stageId', 'branchId', 'ownerId']) {
+    if (key === 'ownerId' && data[key] === null) continue; // unassigned
     if (data[key] !== undefined && (typeof data[key] !== 'string' || !data[key])) {
       throw { message: `${key} must be a non-empty string`, statusCode: 400 };
     }
@@ -32,6 +36,9 @@ const createDeal = async (data, user) => {
   assertBranchAccess(lead, user);
   if (user.role === 'AGENT' && lead.assignedToId !== user.id) {
     throw { message: 'Unauthorized access to this lead', statusCode: 403 };
+  }
+  if (['LOST', 'ARCHIVED'].includes(lead.status)) {
+    throw { message: 'Reopen this lead before creating a deal', statusCode: 400 };
   }
   const branchId = getBranchId(user, null, data.branchId ?? lead.branchId);
   if (branchId !== lead.branchId) {
@@ -61,10 +68,12 @@ const createDeal = async (data, user) => {
   const probability = data.probability !== undefined ? data.probability : stage.probability;
   const weightedValue = calculateWeightedValue(data.value, probability);
 
+  const ownerId = await newAssignee(prisma, data.ownerId, user, branchId, await usualOwner(prisma, lead, user));
   const created = await prisma.deal.create({
     data: {
       ...data,
-      ownerId: user.id,
+      currency: (await loadMoney(prisma)).codeFor(branchId),
+      ownerId,
       probability,
       branchId,
       stageId
@@ -90,6 +99,8 @@ const createDeal = async (data, user) => {
     sourceId: created.id,
     dedupeKey: `DEAL_CREATED:${created.id}`
   });
+  await setFirstOwner(prisma, { leadId: lead.id, userId: ownerId, actorId: user.id });
+  await notifyAssigned(ownerId, user, 'Deal assigned to you', created.title, created.id, 'DEAL');
   return created;
 };
 
@@ -106,9 +117,9 @@ const getDeals = async ({ ownerId, status, stageId, search, branchId, page = 1, 
 
   // Visibility Rules
   if (requestingUser.role === 'AGENT') {
-    where.AND.push({ ownerId: requestingUser.id });
+    where.AND.push({ OR: [{ ownerId: requestingUser.id }, { ownerId: null }] }); // unassigned deals can be taken
   } else if (ownerId) {
-    where.AND.push({ ownerId });
+    where.AND.push({ ownerId: ownerId === 'unassigned' ? null : ownerId });
   }
 
 
@@ -188,15 +199,18 @@ const updateDeal = async (id, data, requestingUser) => {
     }
   }
 
+  if (data.ownerId !== undefined) await changeAssignee(prisma, data.ownerId, deal.ownerId, requestingUser, deal.branchId);
+
   // Recalculate weighted value if value or probability changed
   if (data.value !== undefined || data.probability !== undefined) {
     const newValue = data.value !== undefined ? data.value : deal.value;
     const newProb = data.probability !== undefined ? data.probability : deal.probability;
   }
 
+  const { currency, ...changes } = data; // the deal value is always in its branch's currency
   const updatedDeal = await prisma.deal.update({
     where: { id },
-    data,
+    data: changes,
     include: { 
       stage: true, 
       lead: true,
@@ -215,6 +229,8 @@ const updateDeal = async (id, data, requestingUser) => {
     updatedDeal.quotes = updatedDeal.quote;
     updatedDeal.tasks = updatedDeal.task;
   }
+  if (data.ownerId && data.ownerId !== deal.ownerId) await setFirstOwner(prisma, { leadId: deal.leadId, userId: data.ownerId, actorId: requestingUser.id });
+  if (data.ownerId && data.ownerId !== deal.ownerId) await notifyAssigned(data.ownerId, requestingUser, 'Deal assigned to you', deal.title, id, 'DEAL');
 
   return updatedDeal;
 };
@@ -323,12 +339,14 @@ const getDealSummary = async (requestingUser, req = null) => {
     where.ownerId = requestingUser.id;
   }
 
-  const [stats, stages] = await Promise.all([
-    prisma.deal.aggregate({
+  const [stats, money, stages] = await Promise.all([
+    prisma.deal.groupBy({
+      by: ['branchId'],
       where,
       _count: { id: true },
       _sum: { value: true }
     }),
+    loadMoney(prisma),
     prisma.pipelinestage.findMany({
       include: {
         _count: {
@@ -344,9 +362,9 @@ const getDealSummary = async (requestingUser, req = null) => {
   });
 
   return {
-    totalDeals: stats._count.id,
+    totalDeals: stats.reduce((n, s) => n + s._count.id, 0),
     openDeals: openDealsCount,
-    totalValue: stats._sum.value || 0,
+    totalValue: money.view(resolveActiveBranchId(requestingUser, req)).sum(stats, s => s._sum.value),
     byStage: stages.map(s => ({
       stageId: s.id,
       name: s.name,

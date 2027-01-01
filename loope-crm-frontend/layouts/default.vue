@@ -34,6 +34,10 @@
             <LayoutDashboard class="w-4 h-4" />
             <span>Dashboard</span>
           </NuxtLink>
+          <NuxtLink v-if="flags.available" to="/flags" class="nav-link" active-class="active" @click="closeSidebarOnMobile">
+            <Flag class="w-4 h-4" />
+            <span>Flag Center</span>
+          </NuxtLink>
         </div>
 
         <!-- Sales Group -->
@@ -183,6 +187,12 @@
           >
             <Star class="w-3.5 h-3.5 text-amber-500 fill-amber-400" />
             <span class="tabular-nums">{{ incentivesStore.mySummary.monthStars }}/{{ incentivesStore.mySummary.monthlyGate }}</span>
+          </NuxtLink>
+
+          <!-- Flags that need this person -->
+          <NuxtLink v-if="flags.available" to="/flags" class="relative p-2 rounded-lg hover:bg-crm-raised transition-colors text-crm-muted" :aria-label="`Flag Center, ${flags.needsYou} need you`" title="Flag Center" data-header-flags>
+            <Flag class="w-5 h-5" />
+            <span v-if="flags.needsYou" class="absolute top-0.5 right-0.5 flex h-4 min-w-4 items-center justify-center text-[10px] text-white font-bold border-2 border-white rounded-full" :class="flags.data.counts.now ? 'bg-crm-danger' : 'bg-amber-600'">{{ flags.needsYou > 9 ? '9+' : flags.needsYou }}</span>
           </NuxtLink>
 
           <!-- Notification Bell -->
@@ -371,7 +381,7 @@
 <script setup>
 import { 
   LayoutDashboard, Users, TrendingUp, FileText, Package, 
-  CheckSquare, MessageCircle, UserCog, GitBranch, LogOut, 
+  Flag, CheckSquare, MessageCircle, UserCog, GitBranch, LogOut, 
   Menu, Bell, ChevronDown, User, X, CheckCircle2, AlertCircle, 
   Info, AlertTriangle, BellOff, ArrowRight, DollarSign, Clock, MessageSquare,
   Building, Settings, BarChart3, LifeBuoy, FileSignature, ClipboardCheck, CalendarDays, Star
@@ -381,6 +391,7 @@ import { useWindowSize } from '@vueuse/core';
 const auth = useAuthStore();
 const ui = useUiStore();
 const incentivesStore = useIncentivesStore();
+const flags = useFlagsStore();
 const route = useRoute();
 const router = useRouter();
 
@@ -392,11 +403,17 @@ onMounted(() => {
   if (auth.isAuthenticated) {
     ui.fetchNotifications();
     incentivesStore.fetchMySummary();
+    flags.load();
   }
 });
+// Days pass and colleagues act while a page stays open.
+const flagTimer = import.meta.client ? setInterval(() => { if (auth.isAuthenticated && !document.hidden) flags.load(); }, 300000) : null;
+onBeforeUnmount(() => clearInterval(flagTimer));
+watch(() => ui.notifications[0]?.id, (id, old) => { if (id && old) flags.load(); });
 
 watch(() => auth.user?.id, (uid) => {
-  if (uid) incentivesStore.fetchMySummary();
+  flags.reset();
+  if (uid) { incentivesStore.fetchMySummary(); flags.load(); }
 });
 
 // Close sidebar by default on mobile
@@ -417,6 +434,7 @@ const handleLogout = () => {
 const currentPageTitle = computed(() => {
   const path = route.path;
   if (path.startsWith('/dashboard')) return 'Dashboard Analytics';
+  if (path.startsWith('/flags')) return 'Flag Center';
   if (path.startsWith('/leads')) return 'Leads & Prospects';
   if (path.startsWith('/customers')) return 'Customers & Accounts';
   if (path.startsWith('/deals')) return 'Sales Pipeline';
@@ -490,7 +508,8 @@ const handleNotificationClick = async (n) => {
   if (n.referenceType && n.referenceId) {
     ui.isNotificationsOpen = false;
     const type = n.referenceType.toLowerCase();
-    router.push(`/${type}s/${n.referenceId}`);
+    // Flags and transfer requests are answered in the Flag Center.
+    router.push(['flag', 'transfer'].includes(type) ? '/flags' : `/${type}s/${n.referenceId}`);
   }
 };
 </script>

@@ -4,10 +4,11 @@ const crypto = require('node:crypto');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const loadModule = require('./helpers/load-module');
+const withMoney = require('./helpers/with-money');
 
 const JWT = 'test-secret-for-portal';
 const config = { jwtSecret: JWT, clientUrl: 'http://crm.test' };
-const dbClass = db => ({ PrismaClient: class { constructor() { return db; } } });
+const dbClass = db => ({ PrismaClient: class { constructor() { return withMoney(db); } } });
 
 function authModule(db, perms = { customers: { edit: true } }) {
   return loadModule('src/services/portalAuth.service.js', {
@@ -70,7 +71,7 @@ function portalModule(db, settings = { autoCloseDays: 7 }) {
   const base = new Proxy(db, { get: (t, k) => t[k] || new Proxy({}, { get: () => async () => null }) });
   return loadModule('src/services/portal.service.js', {
     '@prisma/client': dbClass(base),
-    './ticket.service': { notify: async () => {}, managersFor: async () => [], slaConfig: () => ({}), canWorkTicket: async () => false, nextNumber: async () => 'TKT-1' },
+    './ticket.service': { notify: async () => {}, managersFor: async () => [], slaConfig: () => ({}), canWorkTicket: async () => false, nextNumber: async () => 'TKT-1', extraRate: async c => `AED ${c.extraCallRate.toFixed(2)}` },
     './ticketSettings.service': { getSettings: async () => settings },
     './contract.service': { usageFor: async () => ({}) }
   });
@@ -101,4 +102,27 @@ test('Customers can only raise support requests or AMC calls', async () => {
   const p = portalModule({});
   await assert.rejects(p.createTicket(portal, { type: 'INSTALLATION', title: 'x', description: 'y' }), { message: /support or an AMC call/ });
   await assert.rejects(p.createTicket(portal, { type: 'SUPPORT', title: 'x', description: 'y', customerId: 'someone-else' }), { message: /Invalid request/ });
+});
+
+test('Portal calls follow the remote and onsite limits and record which was asked for', async () => {
+  let saved;
+  const contract = { id: 'k1', customerId: 'cu1', status: 'ACTIVE', startDate: '2020-01-01', endDate: '2099-12-31', branchId: 'b', callsAllowed: null, extraCallRate: 150,
+    remoteCallUnit: 'CALLS', remoteCallsLimit: 3, onsiteCallUnit: 'UNLIMITED', onsiteCallsLimit: null };
+  const db = { customer: { findUnique: async () => ({ id: 'cu1', name: 'Acme', branchId: 'b', accountManagerId: 'u1' }) }, amccontract: { findFirst: async () => contract }, user: { findUnique: async () => ({ isActive: true }) },
+    ticket: { create: async ({ data }) => (saved = { id: 't1', ...data }) } };
+  db.$transaction = async fn => fn(db);
+  const p = loadModule('src/services/portal.service.js', {
+    '@prisma/client': dbClass(db),
+    './ticket.service': { notify: async () => {}, managersFor: async () => [], slaConfig: () => ({ target: { response: 60, resolution: 480 }, hours: { days: [0, 1, 2, 3, 4, 5, 6], start: '00:00', end: '23:59' } }), canWorkTicket: async () => false, nextNumber: async () => 'TKT-1', extraRate: async c => `AED ${c.extraCallRate.toFixed(2)}` },
+    './ticketSettings.service': { getSettings: async () => ({ warnPercent: 80 }), nextRoundRobin: async () => null },
+    './serviceRule.service': { evaluate: async ({ priority }) => ({ draft: { priority } }), record: async () => {} },
+    './contract.service': { usageFor: async () => ({ remoteCallsUsed: 2, remoteOpen: 1 }) }
+  });
+  const call = { type: 'AMC_CALL', contractId: 'k1', title: 'x', description: 'y' };
+  assert.equal((await p.createTicket(portal, { ...call, callMode: 'REMOTE' })).billable, true);
+  assert.deepEqual([saved.callMode, saved.isBillable], ['REMOTE', true]);
+  assert.match(saved.events.create[1].message, /3 included remote calls were used; billable at AED 150\.00/);
+  assert.equal((await p.createTicket(portal, { ...call, callMode: 'ONSITE' })).billable, false);
+  assert.equal(saved.callMode, 'ONSITE');
+  await assert.rejects(p.createTicket(portal, { ...call, callMode: 'FAX' }), { message: /remote help or an onsite visit/ });
 });

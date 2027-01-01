@@ -67,7 +67,7 @@
                     v-model="line.unitCost"
                     type="number"
                     min="0"
-                    step="0.01"
+                    step="any"
                     class="w-full min-w-0 bg-transparent border-0 outline-none focus:ring-0 text-sm text-right p-0 tabular-nums"
                   />
                 </div>
@@ -83,7 +83,7 @@
                 />
               </td>
               <td class="border-b border-r border-crm-border px-2.5 py-2 text-right align-middle bg-slate-50/50 text-sm font-bold text-crm-text tabular-nums whitespace-nowrap">
-                {{ form.currency }} {{ lineTotal(line).toFixed(2) }}
+                {{ form.currency }} {{ lineTotal(line).toFixed(decimals) }}
               </td>
               <td class="border-b border-crm-border px-1.5 py-2 text-center align-middle">
                 <button
@@ -109,7 +109,7 @@
             <span>Add Item</span>
           </button>
           <p class="text-sm font-bold text-crm-text tabular-nums">
-            Estimated Total: {{ form.currency }} {{ form.items.reduce((sum, line) => sum + lineTotal(line), 0).toFixed(2) }}
+            Estimated Total: {{ form.currency }} {{ form.items.reduce((sum, line) => sum + lineTotal(line), 0).toFixed(decimals) }}
           </p>
         </div>
       </div>
@@ -129,8 +129,9 @@
 <script setup>
 import { History, Plus, Trash2 } from 'lucide-vue-next';
 import { dubaiToday } from '~/utils/leadDates';
+import { currencyDecimals, roundTo } from '~/stores/currency.store';
 const props = defineProps({ order: Object, salesOrderId: String }); const emit = defineEmits(['saved']); const api = useApi();
-const form = reactive({ supplierId: props.order?.supplierId || '', expectedDate: props.order?.expectedDate?.slice(0, 10) || dubaiToday(), currency: props.order?.currency || 'AED', quoteRef: props.order?.quoteRef || '', notes: props.order?.notes || '', items: (props.order?.items || []).map(item => ({ ...item, key: item.id })) });
+const form = reactive({ supplierId: props.order?.supplierId || '', expectedDate: props.order?.expectedDate?.slice(0, 10) || dubaiToday(), currency: props.order?.currency || useCurrencyStore().currencyCode, quoteRef: props.order?.quoteRef || '', notes: props.order?.notes || '', items: (props.order?.items || []).map(item => ({ ...item, key: item.id })) });
 const supplierSearch = ref(''), productSearch = ref(''), suppliers = ref([]), products = ref([]), productsLoading = ref(false), sourceNumber = ref(''), loading = ref(true), saving = ref(false), loadFailed = ref(false), error = ref('');
 const supplierOptions = computed(() => { const entries = suppliers.value.map(item => ({ label: item.name + (item.isActive ? '' : ' (inactive)'), value: item.id })); if (props.order?.supplier && !entries.some(item => item.value === props.order.supplierId)) entries.unshift({ label: props.order.supplier.name, value: props.order.supplierId }); return entries; });
 const selectedSupplier = ref(props.order?.supplier || null), suppliersLoading = ref(false);
@@ -165,7 +166,8 @@ function selectRowProduct(line, product) {
   line.name = product.name;
   line.unitCost = String(product.unitCost ?? '0');
 }
-function lineTotal(line) { const subtotal = Math.round((Number(line.quantity) || 0) * (Number(line.unitCost) || 0) * 100) / 100; return subtotal + Math.round(subtotal * (Number(line.taxRate) || 0)) / 100; }
+const decimals = computed(() => currencyDecimals(form.currency.toUpperCase()));
+function lineTotal(line) { const subtotal = roundTo((Number(line.quantity) || 0) * (Number(line.unitCost) || 0), decimals.value); return subtotal + roundTo(subtotal * (Number(line.taxRate) || 0) / 100, decimals.value); }
 async function save() { if (saving.value || loading.value || loadFailed.value) return; saving.value = true; error.value = ''; try { const payload = { supplierId: form.supplierId, expectedDate: form.expectedDate, currency: form.currency.toUpperCase(), quoteRef: form.quoteRef, notes: form.notes, items: form.items.map(item => ({ name: item.name, productId: item.productId, quantity: Number(item.quantity), unitCost: String(item.unitCost), taxRate: String(item.taxRate) })) }; const result = props.order ? await api.put(`/purchases/${props.order.id}`, { ...payload, expectedRevision: props.order.revision }) : await api.post('/purchases', { ...payload, salesOrderId: props.salesOrderId || null }); emit('saved', result); } catch (e) { error.value = e.data?.message || 'Could not save purchase'; } finally { saving.value = false; } }
 onMounted(async () => { try { if (!props.order) poNumber.value = (await api.get('/purchases/next-number')).number; await findSuppliers(); await findProducts(); if (props.salesOrderId) { const source = await api.get(`/purchases/source/${props.salesOrderId}`); sourceNumber.value = source.number; form.items = source.items.map(item => ({ ...item, key: `source-${++lineCounter}` })); } if (!form.items.length) addLine(); } catch (e) { loadFailed.value = true; error.value = e.data?.message || 'Could not load purchase form'; } finally { loading.value = false; } });
 onBeforeUnmount(() => clearTimeout(productSearchTimer));

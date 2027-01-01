@@ -66,7 +66,7 @@
           </div>
           <div v-for="c in r.contracts.rows.slice(0, 10)" :key="c.id" class="text-sm py-1.5 border-t border-crm-border/60">
             <div class="flex justify-between gap-2"><NuxtLink :to="`/contracts/${c.id}`" class="hover:underline">{{ c.contractNumber }} · {{ c.customer }}</NuxtLink>
-              <span class="text-xs">{{ c.callsAllowed == null ? `${c.callsUsed} calls` : `${c.callsUsed}/${c.callsAllowed} calls` }} · PPM {{ c.ppmDone }}/{{ c.ppmPlanned }}<span v-if="c.ppmOverdue" class="text-rose-600"> ({{ c.ppmOverdue }} overdue)</span></span></div>
+              <span class="text-xs">{{ callsText(c) }} · PPM {{ c.ppmDone }}/{{ c.ppmPlanned }}<span v-if="c.ppmOverdue" class="text-rose-600"> ({{ c.ppmOverdue }} overdue)</span></span></div>
             <div v-if="c.callsPercent != null" class="h-1.5 bg-crm-raised rounded-full mt-1 overflow-hidden"><div class="h-full rounded-full" :class="c.callsPercent >= 80 ? 'bg-rose-500' : 'bg-crm-accent'" :style="{ width: `${Math.max(c.callsPercent, 2)}%` }" /></div>
           </div>
         </UiCard>
@@ -76,6 +76,7 @@
 </template>
 
 <script setup>
+import { callsText } from '~/utils/contracts';
 import { ref, computed, onMounted, h } from 'vue';
 import { typeLabel } from '~/utils/tickets';
 definePageMeta({ middleware: 'auth' });
@@ -120,7 +121,7 @@ function exportCsv() {
   for (const [name, list] of [['Type', x.volume.byType], ['Source', x.volume.bySource], ['Category', x.volume.byCategory], ['Priority', x.volume.byPriority]]) for (const i of list) rows.push([`By ${name.toLowerCase()}`, i.key, i.count]);
   for (const b of x.backlog) rows.push(['Backlog age', b.label, b.count]);
   for (const e of x.engineers) rows.push(['Engineer', e.name, `open ${e.open}; resolved ${e.resolved}; visits ${e.visits}; hours ${e.hoursOnSite}; rating ${e.avgRating ?? ''}`]);
-  for (const c of x.contracts.rows) rows.push(['Contract', `${c.contractNumber} ${c.customer}`, `calls ${c.callsUsed}/${c.callsAllowed ?? 'unlimited'}; PPM ${c.ppmDone}/${c.ppmPlanned}; overdue ${c.ppmOverdue}`]);
+  for (const c of x.contracts.rows) rows.push(['Contract', `${c.contractNumber} ${c.customer}`, `calls ${callsText(c)}; PPM ${c.ppmDone}/${c.ppmPlanned}; overdue ${c.ppmOverdue}`]);
   const csv = rows.map(row => row.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
   const url = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' })); const a = document.createElement('a');
   a.href = url; a.download = `service-report_${from.value}_${to.value}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 5000);

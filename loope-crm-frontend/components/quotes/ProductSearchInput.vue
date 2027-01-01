@@ -29,7 +29,7 @@
             <p class="font-bold truncate">{{ p.name }}</p>
             <p v-if="p.sku" class="text-[11px] text-crm-muted truncate">{{ p.sku }}</p>
           </div>
-          <span class="text-[11px] font-semibold text-crm-muted shrink-0 tabular-nums">{{ formatCurrency(p[priceField] ?? p.unitPrice) }}</span>
+          <span class="text-[11px] font-semibold text-crm-muted shrink-0 tabular-nums">{{ formatCurrency(p[priceField] ?? p.unitPrice, p.branchId) }}</span>
         </button>
       </div>
     </Teleport>
@@ -119,5 +119,5 @@ function onBlur() {
   open.value = false;
 }
 
-const formatCurrency = (value) => currencyStore.formatCurrency(value);
+const formatCurrency = (value, branchId) => currencyStore.formatCurrency(value, currencyStore.codeFor(branchId));
 </script>

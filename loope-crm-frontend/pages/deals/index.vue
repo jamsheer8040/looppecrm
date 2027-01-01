@@ -148,7 +148,7 @@
             <td class="py-4 px-5">
               <UiBadge :status="item.stage?.name">{{ item.stage?.name }}</UiBadge>
             </td>
-            <td class="py-4 px-5 font-bold text-sm">{{ formatCurrency(item.value, item.currency) }}</td>
+            <td class="py-4 px-5 font-bold text-sm">{{ formatCurrency(item.value, currencyStore.codeFor(item.branchId)) }}</td>
             <td class="py-4 px-5 text-xs">
               <div class="flex items-center gap-2">
                 <span class="w-3 h-3 rounded-full" :class="getProbColor(item.probability)" />
@@ -158,8 +158,8 @@
 
             <td class="py-4 px-5">
               <div class="flex items-center gap-2">
-                <UiAvatar :name="item.owner?.name" size="sm" />
-                <span class="text-xs">{{ item.owner?.name }}</span>
+                <UiAvatar :name="item.owner?.name || 'Unassigned'" size="sm" />
+                <span class="text-xs" :class="item.owner ? '' : 'text-crm-muted'">{{ item.owner?.name || 'Unassigned' }}</span>
               </div>
             </td>
             <td class="py-4 px-5 text-xs text-crm-muted">{{ formatDate(item.expectedCloseDate) }}</td>
@@ -385,7 +385,7 @@ onMounted(async () => {
 });
 
 const userOptions = computed(() => {
-  const options = [{ label: 'All Owners', value: '' }];
+  const options = [{ label: 'All Owners', value: '' }, { label: 'Unassigned', value: UNASSIGNED }];
   users.value.forEach(u => {
     options.push({ label: u.name, value: u.id });
   });
@@ -415,8 +415,8 @@ const goToDeal = (deal) => {
   navigateTo(`/deals/${deal.id}`);
 };
 
-const formatCurrency = (value) => {
-  return currencyStore.formatCurrency(value);
+const formatCurrency = (value, code) => {
+  return currencyStore.formatCurrency(value, code);
 };
 
 const formatDate = (date) => {

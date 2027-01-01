@@ -135,7 +135,7 @@
                <td class="py-4 px-6 text-xs text-crm-muted">{{ formatDate(item.createdAt) }}</td>
                <td class="py-4 px-6 font-bold text-sm text-crm-text">#{{ item.orderNumber }}</td>
                <td class="py-4 px-6 text-sm font-medium">{{ item.customer?.name }}</td>
-               <td class="py-4 px-6 font-black text-crm-accent">{{ formatCurrency(item.totalAmount) }}</td>
+               <td class="py-4 px-6 font-black text-crm-accent">{{ formatCurrency(item.totalAmount, currencyStore.codeFor(item.branchId)) }}</td>
             </tr>
           </template>
         </UiTable>
@@ -280,8 +280,8 @@ const maxMonthlyRevenue = computed(() => {
   return Math.max(...reportsStore.salesData.monthlyRevenue.map(m => m.amount)) || 1;
 });
 
-const formatCurrency = (value) => {
-  return currencyStore.formatCurrency(value);
+const formatCurrency = (value, code) => {
+  return currencyStore.formatCurrency(value, code);
 };
 
 const formatDate = (date) => {

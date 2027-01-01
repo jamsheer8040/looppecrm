@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const loadModule = require('./helpers/load-module');
+const withMoney = require('./helpers/with-money');
 const { lifecycleChange } = require('../src/utils/leadLifecycle');
 
 // Builds an in-memory quote/lead/customer world. Writes are only recorded when the transaction commits.
@@ -14,8 +15,10 @@ function fixture({ quote: quoteOverrides = {}, lead: leadOverrides = {}, custome
     items: [{ productName: 'Laptop', quantity: 1, unitPrice: 100, totalPrice: 100 }],
     deal: { id: 'deal', leadId: 'lead', ownerId: 'agent', title: 'ABC deal', lead }, ...quoteOverrides };
   let savedCustomer = customer;
+  const awards = [];
   const events = [];
   const makeTx = writes => ({
+    user: { findUnique: async ({ where }) => ({ id: where.id, isActive: true, role: 'AGENT', branchId: 'home', allowedBranches: [] }) },
     quote: { updateMany: async args => { writes.push(['quote.claim', args]); return { count: claimCount }; } },
     lead: { findUnique: async () => lead, updateMany: async args => { writes.push(['lead', args]); return { count: leadUpdateCount }; } },
     customer: {
@@ -44,11 +47,12 @@ function fixture({ quote: quoteOverrides = {}, lead: leadOverrides = {}, custome
     }
   };
   const service = loadModule('src/services/quote.service.js', {
-    '@prisma/client': { PrismaClient: class { constructor() { return db; } } },
+    '@prisma/client': { PrismaClient: class { constructor() { return withMoney(db); } } },
     '../socket': { getIo: () => null },
-    '../utils/eventBus': { emit: (...args) => emitted.push(args) }
+    '../utils/eventBus': { emit: (...args) => emitted.push(args) },
+    './incentiveStars.service': { awardSafe: async a => { awards.push(a); } }
   });
-  return { service, committed, emitted, lead, quote, db };
+  return { awards, service, committed, emitted, lead, quote, db };
 }
 
 const agent = { id: 'agent', role: 'AGENT', branchId: 'home' };
@@ -77,7 +81,7 @@ test('Sales-order conversion creates one customer, marks the lead Converted and 
 });
 
 test('An existing customer for the lead is reused and approved, never duplicated', async () => {
-  const { service, committed } = fixture({ customer: { id: 'existing', leadId: 'lead', branchId: 'home', status: 'UNAPPROVED' } });
+  const { service, committed } = fixture({ customer: { id: 'existing', accountManagerId: 'sara', leadId: 'lead', branchId: 'home', status: 'UNAPPROVED' } });
   const order = await service.convertToOrder('quote', agent);
   assert.equal(order.customerId, 'existing');
   assert.ok(!kinds(committed).includes('customer.create'));
@@ -87,7 +91,7 @@ test('An existing customer for the lead is reused and approved, never duplicated
 test('A second order for an already converted lead keeps the original conversion and schedule untouched', async () => {
   const convertedAt = new Date('2026-11-01T00:00:00Z');
   const { service, committed } = fixture({ lead: { convertedAt, status: 'QUALIFIED', nextFollowUpDate: null },
-    customer: { id: 'existing', leadId: 'lead', branchId: 'home', status: 'APPROVED' } });
+    customer: { id: 'existing', accountManagerId: 'sara', leadId: 'lead', branchId: 'home', status: 'APPROVED' } });
   await service.convertToOrder('quote', agent);
   assert.deepEqual(kinds(committed), ['quote.claim', 'order', 'deal']);
 });
@@ -124,7 +128,7 @@ test('A concurrent lead edit rolls back the whole conversion, including the cust
 test('Conversion refuses Lost/Archived leads, foreign customers and other agents’ deals before committing', async () => {
   for (const options of [
     { lead: { status: 'LOST', closureReason: 'Budget', nextFollowUpDate: null } },
-    { customer: { id: 'foreign', leadId: 'lead', branchId: 'other', status: 'APPROVED' } },
+    { customer: { id: 'foreign', accountManagerId: 'sara', leadId: 'lead', branchId: 'other', status: 'APPROVED' } },
     { quote: { deal: { id: 'deal', leadId: 'lead', ownerId: 'someone-else', title: 'x' } } }
   ]) {
     const { service, committed } = fixture(options);
@@ -181,7 +185,7 @@ test('Lead lists exclude converted leads by default and show them only through t
   const calls = [];
   const db = { lead: { findMany: async args => { calls.push(args.where); return []; }, count: async () => 0 } };
   const service = loadModule('src/services/lead.service.js', {
-    '@prisma/client': { PrismaClient: class { constructor() { return db; } } },
+    '@prisma/client': { PrismaClient: class { constructor() { return withMoney(db); } } },
     './privilege.service': { getUserPermissions: async () => ({ effectivePermissions: { leads: { view: true, scope: 'ALL' } } }) }
   });
   const manager = { id: 'm', role: 'SUPER', branchId: 'home' };
@@ -192,4 +196,19 @@ test('Lead lists exclude converted leads by default and show them only through t
   assert.deepEqual(calls[1].AND.at(-1), { convertedAt: { not: null } });
   assert.deepEqual(calls[2].AND.at(-1), { convertedAt: null });
   await assert.rejects(service.getLeads({ converted: 'maybe' }, manager), { statusCode: 400 });
+});
+
+test('converting a sent quote gives margin stars once, only with every cost known', async () => {
+  const margin = async quote => {
+    const { service, awards } = fixture({ quote });
+    await service.convertToOrder('quote', agent);
+    assert.equal(awards.filter(a => a.ruleKey === 'ORDER_CLOSED').length, 1);
+    return awards.filter(a => a.ruleKey === 'QUOTE_HIGH_MARGIN').map(a => [a.userId, a.metricValue, a.dedupeKey]);
+  };
+  const items = unitCost => [{ id: 'i', productName: 'Laptop', quantity: 1, unitCost, unitPrice: 100, totalPrice: 100 }];
+  const sent = { status: 'DRAFT', sentAt: new Date() };
+  assert.deepEqual(await margin({ ...sent, items: items(60) }), [['agent', 40, 'QUOTE_HIGH_MARGIN:quote']]);
+  assert.deepEqual(await margin({ ...sent, items: items(0) }), []);
+  // Accepted earlier: the stars were decided then.
+  assert.deepEqual(await margin({ items: items(60) }), []);
 });

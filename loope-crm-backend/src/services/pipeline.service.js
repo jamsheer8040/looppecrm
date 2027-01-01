@@ -69,10 +69,13 @@ const getStages = async (pipelineId, user, req = null, overrideBranchId = null) 
  */
 const createStage = async (data, user) => {
   validateStageFields(data);
+  // Only stages of the default pipeline are listed, so a stage without one would never be seen.
+  const pipelineId = data.pipelineId || (await prisma.pipeline.findFirst({ where: { isDefault: true }, select: { id: true } }))?.id;
   return await prisma.pipelinestage.create({
     data: {
       id: `stage_${Date.now()}`,
       ...data,
+      pipelineId,
       branchId: getBranchId(user, null, data.branchId)
     }
   });

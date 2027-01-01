@@ -4,6 +4,7 @@ const prisma = new PrismaClient();
 const { branchFilter, getBranchId, assertBranchAccess } = require('../utils/branchScope');
 const { fail } = require('../utils/leadLifecycle');
 const { text, date, lines, totals, dubaiDay } = require('../utils/purchase');
+const { decimalsOf } = require('../utils/quoteCurrency');
 const { getUserPermissions } = require('./privilege.service');
 const statuses = ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'CANCELLED'];
 const person = { select: { id: true, name: true } };
@@ -79,7 +80,7 @@ async function data(input, user, current) {
   const expectedDate = date(input.expectedDate);
   if (input.expectedDate !== current?.expectedDate.toISOString().slice(0, 10) && input.expectedDate < dubaiDay()) fail('Expected delivery must be today or later (Dubai)');
   if (!/^[A-Z]{3}$/.test(input.currency || '')) fail('Use a three-letter currency code');
-  const items = lines(input.items);
+  const items = lines(input.items, decimalsOf(input.currency));
   for (const item of items) if (item.productId) {
     const product = await prisma.product.findUnique({ where: { id: item.productId } });
     if (!product?.isActive || product.branchId !== branchId) fail('Select active products in the purchase branch');
@@ -109,7 +110,7 @@ async function emailPreview(id, user) {
   const issuer = await require('./companyProfile.service').getProfile();
   return { number: order.number, from: sender.email, fromName: sender.name, to: order.supplier.email || '',
     subject: `Purchase Order ${order.number} - ${issuer.name}`,
-    body: `Dear ${order.supplier.contactName || order.supplier.name},\n\nPlease find attached our purchase order ${order.number}${order.quoteRef ? ' against your quotation ' + order.quoteRef : ''}.\n\nExpected delivery: ${new Date(order.expectedDate).toLocaleDateString('en-GB', { timeZone: 'Asia/Dubai' })}\nOrder total: ${order.currency} ${Number(order.total).toFixed(2)}\n\nKindly confirm receipt of this purchase order and the expected delivery schedule.\n\nRegards,\n${sender.name}\n${issuer.name}` };
+    body: `Dear ${order.supplier.contactName || order.supplier.name},\n\nPlease find attached our purchase order ${order.number}${order.quoteRef ? ' against your quotation ' + order.quoteRef : ''}.\n\nExpected delivery: ${new Date(order.expectedDate).toLocaleDateString('en-GB', { timeZone: 'Asia/Dubai' })}\nOrder total: ${order.currency} ${Number(order.total).toFixed(decimalsOf(order.currency))}\n\nKindly confirm receipt of this purchase order and the expected delivery schedule.\n\nRegards,\n${sender.name}\n${issuer.name}` };
 }
 async function emailDraft(id, input, user) {
   const preview = await emailPreview(id, user);

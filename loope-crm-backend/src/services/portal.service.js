@@ -48,14 +48,14 @@ async function getContract(portal, id) {
     prisma.amccontractasset.findMany({ where: { contractId: c.id }, select: { id: true, description: true, quantity: true, serialNumber: true, location: true }, orderBy: { createdAt: 'asc' } }),
     prisma.amcschedule.findMany({ where: { contractId: c.id }, select: { visitNo: true, dueDate: true, doneAt: true, ticket: { select: { id: true, ticketNumber: true, status: true } } }, orderBy: { visitNo: 'asc' } }),
     prisma.ticket.findMany({ where: { contractId: c.id, type: { in: ['AMC_CALL', 'PPM'] }, status: { not: 'CANCELLED' } }, orderBy: { createdAt: 'desc' },
-      select: { id: true, ticketNumber: true, type: true, title: true, status: true, createdAt: true, resolvedAt: true, isBillable: true,
+      select: { id: true, ticketNumber: true, type: true, title: true, status: true, createdAt: true, resolvedAt: true, isBillable: true, callMode: true,
         visits: { where: { status: 'COMPLETED' }, select: { id: true, checkOutAt: true, engineer: { select: { name: true } } }, orderBy: { checkOutAt: 'desc' } } } }),
     contracts.usageFor(c.id)
   ]);
   return { id: c.id, contractNumber: c.contractNumber, title: c.title, status: amc.displayStatus(c), startDate: c.startDate, endDate: c.endDate, coverage: c.coverage,
     callsAllowed: c.callsAllowed, ppmVisits: c.ppmVisits, siteAddress: c.siteAddress, usage: amc.usageSummary(c, usage), assets,
     schedule: schedule.map(v => ({ visitNo: v.visitNo, dueDate: v.dueDate, doneAt: v.doneAt, ticket: v.ticket })),
-    calls: calls.map(t => ({ id: t.id, ticketNumber: t.ticketNumber, type: t.type, title: t.title, status: t.status, statusLabel: STATUS[t.status], createdAt: t.createdAt, resolvedAt: t.resolvedAt, billable: t.isBillable,
+    calls: calls.map(t => ({ id: t.id, ticketNumber: t.ticketNumber, type: t.type, title: t.title, status: t.status, statusLabel: STATUS[t.status], createdAt: t.createdAt, resolvedAt: t.resolvedAt, billable: t.isBillable, callMode: t.type === 'AMC_CALL' ? (t.callMode || 'REMOTE') : null,
       visits: t.visits.map(v => ({ id: v.id, at: v.checkOutAt, engineer: firstName(v.engineer?.name) })) })) };
 }
 
@@ -115,15 +115,17 @@ async function ownerFor(customer, contract) {
 }
 
 async function createTicket(portal, input) {
-  if (!input || Object.keys(input).some(k => !['type', 'contractId', 'contractAssetId', 'title', 'description', 'priority'].includes(k))) fail('Invalid request');
+  if (!input || Object.keys(input).some(k => !['type', 'contractId', 'contractAssetId', 'callMode', 'title', 'description', 'priority'].includes(k))) fail('Invalid request');
   if (!['SUPPORT', 'AMC_CALL'].includes(input.type)) fail('Choose support or an AMC call');
   const customer = await prisma.customer.findUnique({ where: { id: portal.customerId } });
   const title = text(input.title, 200, 'Subject', true);
   const description = text(input.description, 5000, 'Description', true);
   let priority = input.priority || 'MEDIUM';
   if (!['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].includes(priority)) fail('Choose how urgent it is');
-  let contract = null, asset = null, billable = false, note = null;
+  let contract = null, asset = null, billable = false, note = null, callMode = null;
   if (input.type === 'AMC_CALL') {
+    callMode = input.callMode || 'REMOTE';
+    if (!['REMOTE', 'ONSITE'].includes(callMode)) fail('Choose remote help or an onsite visit');
     contract = await ownContract(portal, input.contractId);
     const today = amc.dubaiToday();
     if (contract.status !== 'ACTIVE' || amc.key(contract.startDate) > today || amc.key(contract.endDate) < today) fail('This contract is not active. Please contact us to renew it.', 409);
@@ -132,13 +134,8 @@ async function createTicket(portal, input) {
       if (!asset) fail('That equipment is not on this contract');
     }
     // Calls beyond the allowance are accepted as billable; staff can still override.
-    if (contract.callsAllowed != null) {
-      const [used, open] = await Promise.all([
-        prisma.amcusage.count({ where: { contractId: contract.id, kind: 'CALL', billable: false } }),
-        prisma.ticket.count({ where: { contractId: contract.id, type: 'AMC_CALL', isBillable: false, status: { in: OPEN } } })
-      ]);
-      if (used + open >= contract.callsAllowed) { billable = true; note = `Raised from the portal after the ${contract.callsAllowed} included calls were used; billable${contract.extraCallRate != null ? ` at ${Number(contract.extraCallRate).toFixed(2)}` : ''}`; }
-    }
+    const over = amc.overAllowance(contract, await contracts.usageFor(contract.id), callMode);
+    if (over) { billable = true; note = `Raised from the portal after the ${over.allowed} included ${over.label} were used; billable${contract.extraCallRate != null ? ` at ${await tickets.extraRate(contract)}` : ''}`; }
   }
   const ruled = await require('./serviceRule.service').evaluate({ type: input.type, source: 'PORTAL', priority, category: null, customerId: customer.id, contractId: contract?.id || null, title, description, assignedToId: null });
   priority = ruled.draft.priority;
@@ -157,7 +154,7 @@ async function createTicket(portal, input) {
     try {
       const ticket = await prisma.$transaction(async tx => tx.ticket.create({ data: {
         ticketNumber: await tickets.nextNumber(tx, now), type: input.type, title, description, priority, source: 'PORTAL', status: assignedToId ? 'ASSIGNED' : 'NEW',
-        category: ruled.draft.category || null, branchId, customerId: customer.id, leadId: customer.leadId || null, contractId: contract?.id || null, contractAssetId: asset?.id || null,
+        category: ruled.draft.category || null, branchId, customerId: customer.id, leadId: customer.leadId || null, contractId: contract?.id || null, contractAssetId: asset?.id || null, callMode,
         serialNumber: asset?.serialNumber || null, siteAddress: contract?.siteAddress || customer.shippingAddress || null,
         contactName: c.name, contactPhone: c.phone || null, contactEmail: c.email, portalContactId: c.id, assignedToId, createdById,
         isBillable: billable, warrantyStatus: contract ? 'AMC' : null, ...due,

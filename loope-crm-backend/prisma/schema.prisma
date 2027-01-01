@@ -66,7 +66,7 @@ model customer {
   country          String?
   shippingAddress  String?            @db.Text
   paymentTerms     String?            @default("Net 30")
-  creditLimit      Decimal            @default(0.00) @db.Decimal(15, 2)
+  creditLimit      Decimal            @default(0.00) @db.Decimal(15, 3)
   accountManagerId String?
   status           customer_status    @default(UNAPPROVED)
   createdAt        DateTime           @default(now())
@@ -106,9 +106,9 @@ model deal {
   id                String        @id @default(cuid())
   title             String
   leadId            String
-  ownerId           String
+  ownerId           String?
   stageId           String
-  value             Decimal       @default(0.00) @db.Decimal(15, 2)
+  value             Decimal       @default(0.00) @db.Decimal(15, 3)
   currency          String        @default("USD")
   probability       Int           @default(0)
   status            deal_status   @default(OPEN)
@@ -119,7 +119,7 @@ model deal {
   branchId          String        @default("branch_default")
   branch            branch        @relation(fields: [branchId], references: [id], map: "Deal_branchId_fkey")
   lead              lead          @relation(fields: [leadId], references: [id], map: "Deal_leadId_fkey")
-  owner             user          @relation(fields: [ownerId], references: [id], map: "Deal_ownerId_fkey")
+  owner             user?         @relation(fields: [ownerId], references: [id], onDelete: Restrict, map: "Deal_ownerId_fkey")
   stage             pipelinestage @relation(fields: [stageId], references: [id], map: "Deal_stageId_fkey")
   quote             quote[]
   salesorder        salesorder[]
@@ -153,6 +153,7 @@ model executionstage {
 }
 
 model lead {
+  acceptance      leadacceptance?
   id              String     @id @default(cuid())
   leadType        lead_type?
   normalizedPhone String?    @db.VarChar(20)
@@ -275,8 +276,8 @@ model orderitem {
   productName  String
   description  String?    @db.Text
   quantity     Int        @default(1)
-  unitPrice    Decimal    @default(0.00) @db.Decimal(15, 2)
-  totalPrice   Decimal    @default(0.00) @db.Decimal(15, 2)
+  unitPrice    Decimal    @default(0.00) @db.Decimal(15, 3)
+  totalPrice   Decimal    @default(0.00) @db.Decimal(15, 3)
   salesorder   salesorder @relation(fields: [salesOrderId], references: [id], map: "OrderItem_salesOrderId_fkey")
 
   @@index([salesOrderId], map: "OrderItem_salesOrderId_fkey")
@@ -317,9 +318,12 @@ model quote {
   leadId           String
   createdById      String
   approvedById     String?
+  assignedToId     String?
+  assignedTo       user?          @relation("QuoteAssignee", fields: [assignedToId], references: [id])
   status           quote_status   @default(DRAFT)
-  totalAmount      Decimal        @default(0.00) @db.Decimal(15, 2)
+  totalAmount      Decimal        @default(0.00) @db.Decimal(15, 3)
   discountPercent  Decimal        @default(0.00) @db.Decimal(5, 2)
+  globalDiscount   Decimal        @default(0.00) @db.Decimal(5, 2)
   requiresApproval Boolean        @default(false)
   validUntil       DateTime?
   notes            String?        @db.Text
@@ -329,6 +333,10 @@ model quote {
   mode             QuoteMode      @default(SIMPLE)
   branchId         String         @default("branch_default")
   orderedAt        DateTime?
+  // Set when the customer is quoted in another currency. totalAmount and all other amounts stay in the branch's base currency.
+  currency         String?        @db.VarChar(3)
+  exchangeRate     Decimal?       @db.Decimal(18, 8)
+  currencyTotal    Decimal?       @db.Decimal(15, 3)
   sentAt           DateTime?
   sentById         String?
   sentBy           user?          @relation("QuoteSender", fields: [sentById], references: [id], onDelete: SetNull)
@@ -349,6 +357,7 @@ model quote {
   @@index([leadId])
   @@index([branchId], map: "Quote_branchId_fkey")
   @@index([sentById])
+  @@index([assignedToId])
 }
 
 /// Append-only quotation sharing history. Marking Sent records staff sharing, not delivery.
@@ -375,10 +384,10 @@ model quoteitem {
   productName        String
   description        String?       @db.Text
   quantity           Int           @default(1)
-  unitCost           Decimal       @default(0.00) @db.Decimal(15, 2)
-  unitPrice          Decimal       @default(0.00) @db.Decimal(15, 2)
+  unitCost           Decimal       @default(0.00) @db.Decimal(15, 3)
+  unitPrice          Decimal       @default(0.00) @db.Decimal(15, 3)
   discountPercent    Decimal       @default(0.00) @db.Decimal(5, 2)
-  totalPrice         Decimal       @default(0.00) @db.Decimal(15, 2)
+  totalPrice         Decimal       @default(0.00) @db.Decimal(15, 3)
   margin             Decimal       @default(0.00) @db.Decimal(15, 2)
   createdAt          DateTime      @default(now())
   order              Int           @default(0)
@@ -388,6 +397,8 @@ model quoteitem {
   supplierQuoteDate  DateTime?     @db.Date
   supplierQuoteRef   String?       @db.VarChar(200)
   supplierQuoteNotes String?       @db.Text
+  currencyUnitPrice  Decimal?      @db.Decimal(15, 3)
+  currencyTotalPrice Decimal?      @db.Decimal(15, 3)
   quote              quote?        @relation(fields: [quoteId], references: [id], map: "QuoteItem_quoteId_fkey")
   section            quotesection? @relation(fields: [sectionId], references: [id], map: "QuoteItem_sectionId_fkey")
   supplier           supplier?     @relation(fields: [supplierId], references: [id], onDelete: SetNull, map: "QuoteItem_supplierId_fkey")
@@ -403,7 +414,8 @@ model quotesection {
   title        String
   order        Int                @default(0)
   pricingMode  SectionPricingMode @default(PER_ITEM)
-  groupPrice   Decimal?           @db.Decimal(10, 2)
+  groupPrice   Decimal?           @db.Decimal(15, 3)
+  currencyGroupPrice Decimal?     @db.Decimal(15, 3)
   showSubtotal Boolean            @default(true)
   createdAt    DateTime           @default(now())
   updatedAt    DateTime           @updatedAt
@@ -420,8 +432,10 @@ model salesorder {
   quoteId         String?
   dealId          String?
   customerId      String
+  assignedToId    String?
+  assignedTo      user?             @relation("OrderAssignee", fields: [assignedToId], references: [id])
   status          salesorder_status @default(NEW)
-  totalAmount     Decimal           @default(0.00) @db.Decimal(15, 2)
+  totalAmount     Decimal           @default(0.00) @db.Decimal(15, 3)
   notes           String?           @db.Text
   createdAt       DateTime          @default(now())
   updatedAt       DateTime          @updatedAt
@@ -441,6 +455,7 @@ model salesorder {
   @@index([quoteId], map: "SalesOrder_quoteId_fkey")
   @@index([branchId], map: "SalesOrder_branchId_fkey")
   @@index([branchId, createdAt])
+  @@index([assignedToId])
 }
 
 model task {
@@ -449,7 +464,7 @@ model task {
   description  String?       @db.Text
   salesOrderId String?
   dealId       String?
-  assignedToId String
+  assignedToId String?
   status       task_status   @default(TODO)
   priority     task_priority @default(MEDIUM)
   dueDate      DateTime?
@@ -457,7 +472,7 @@ model task {
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
   branchId     String        @default("branch_default")
-  assignedTo   user          @relation(fields: [assignedToId], references: [id], map: "Task_assignedToId_fkey")
+  assignedTo   user?         @relation(fields: [assignedToId], references: [id], onDelete: Restrict, map: "Task_assignedToId_fkey")
   branch       branch        @relation(fields: [branchId], references: [id], map: "Task_branchId_fkey")
   deal         deal?         @relation(fields: [dealId], references: [id], map: "Task_dealId_fkey")
   salesorder   salesorder?   @relation(fields: [salesOrderId], references: [id], map: "Task_salesOrderId_fkey")
@@ -469,12 +484,16 @@ model task {
 }
 
 model branch {
+  transferRequests transferrequest[]
+  flags flag[]
   suppliers supplier[]
   purchases purchaseorder[]
   id                      String                   @id @default(cuid())
   name                    String
   code                    String                   @unique
   color                   String
+  // Base currency of every amount in this branch. Empty = the company currency.
+  currency                String?                  @db.VarChar(3)
   isActive                Boolean                  @default(true)
   createdAt               DateTime                 @default(now())
   updatedAt               DateTime                 @updatedAt
@@ -528,8 +547,8 @@ model product {
   name        String
   description String?          @db.Text
   sku         String?          @unique
-  unitPrice   Decimal          @default(0.00) @db.Decimal(15, 2)
-  unitCost    Decimal          @default(0.00) @db.Decimal(15, 2)
+  unitPrice   Decimal          @default(0.00) @db.Decimal(15, 3)
+  unitCost    Decimal          @default(0.00) @db.Decimal(15, 3)
   categoryId  String?
   category    productcategory? @relation(fields: [categoryId], references: [id])
   brandId     String?
@@ -577,7 +596,7 @@ model user {
   name                           String
   role                           user_role           @default(AGENT)
   phone                          String?
-  target                         Decimal             @default(0.00) @db.Decimal(15, 2)
+  target                         Decimal             @default(0.00) @db.Decimal(15, 3)
   homeAddress                    String?             @db.Text
   homeEmail                      String?
   avatar                         String?             @db.Text
@@ -598,6 +617,8 @@ model user {
   quote_quote_approvedByIdTouser quote[]             @relation("quote_approvedByIdTouser")
   quote_quote_createdByIdTouser  quote[]             @relation("quote_createdByIdTouser")
   quotesSent                     quote[]             @relation("QuoteSender")
+  assignedQuotes                 quote[]             @relation("QuoteAssignee")
+  assignedOrders                 salesorder[]        @relation("OrderAssignee")
   quoteEvents                    quoteevent[]        @relation("QuoteEventActor")
   oauthGrants                    oauthgrant[]
   oauthCodes                     oauthcode[]
@@ -628,6 +649,14 @@ model user {
   serviceRules                   servicerule[]
   starEntries                    starentry[]         @relation("StarRecipient")
   starsAwarded                   starentry[]         @relation("StarAwarder")
+  transfersSent                  transferrequest[]   @relation("TransferFrom")
+  transfersReceived              transferrequest[]   @relation("TransferTo")
+  transfersDecided               transferrequest[]   @relation("TransferDecider")
+  flagsCreated                   flag[]              @relation("FlagCreator")
+  flagsAssigned                  flag[]              @relation("FlagAssignee")
+  flagActions                    flagaction[]
+  leadsToAccept                  leadacceptance[]    @relation("AcceptanceOwner")
+  leadsGivenOut                  leadacceptance[]    @relation("AcceptanceAssigner")
   finalizedQuarters              incentivequarter[]
   supplierPriceQuotes            supplierpricequote[] @relation("SupplierPriceQuoteCreator")
 
@@ -773,7 +802,7 @@ model poc {
   leadId                 String
   customerId             String?
   brandId                String
-  assignedToId           String
+  assignedToId           String?
   createdById            String
   sourceType             String?       @db.VarChar(20)
   sourceId               String?
@@ -794,7 +823,7 @@ model poc {
   lead                   lead          @relation(fields: [leadId], references: [id])
   customer               customer?     @relation(fields: [customerId], references: [id])
   vendor                 productbrand  @relation(fields: [brandId], references: [id])
-  assignedTo             user          @relation("PocAssignee", fields: [assignedToId], references: [id])
+  assignedTo             user?         @relation("PocAssignee", fields: [assignedToId], references: [id], onDelete: Restrict)
   createdBy              user          @relation("PocCreator", fields: [createdById], references: [id])
   events                 pocevent[]
   reminders              pocreminder[]
@@ -869,7 +898,7 @@ model supplierpricequote {
   quoteId           String?
   quoteNumber       String?   @db.VarChar(50)
   productName       String    @db.VarChar(255)
-  unitCost          Decimal   @db.Decimal(15, 2)
+  unitCost          Decimal   @db.Decimal(15, 3)
   currency          String    @default("AED") @db.VarChar(3)
   costSource        String    @db.VarChar(20)
   supplierId        String?
@@ -903,9 +932,9 @@ model purchaseorder {
   currency String @default("AED") @db.VarChar(3)
   expectedDate DateTime @db.Date
   notes String? @db.Text
-  subtotal Decimal @db.Decimal(15,2)
-  taxTotal Decimal @db.Decimal(15,2)
-  total Decimal @db.Decimal(15,2)
+  subtotal Decimal @db.Decimal(15, 3)
+  taxTotal Decimal @db.Decimal(15, 3)
+  total Decimal @db.Decimal(15, 3)
   revision Int @default(0)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -925,11 +954,11 @@ model purchaseitem {
   name String @db.VarChar(200)
   quantity Int
   received Int @default(0)
-  unitCost Decimal @db.Decimal(15,2)
+  unitCost Decimal @db.Decimal(15, 3)
   taxRate Decimal @db.Decimal(5,2)
-  subtotal Decimal @db.Decimal(15,2)
-  taxTotal Decimal @db.Decimal(15,2)
-  total Decimal @db.Decimal(15,2)
+  subtotal Decimal @db.Decimal(15, 3)
+  taxTotal Decimal @db.Decimal(15, 3)
+  total Decimal @db.Decimal(15, 3)
   position Int
   purchase purchaseorder @relation(fields: [purchaseId], references: [id])
   product product? @relation(fields: [productId], references: [id])
@@ -1228,9 +1257,9 @@ model amccontract {
   onsiteCallUnit    String              @default("UNLIMITED") @db.VarChar(12)
   onsiteCallsLimit  Decimal?            @db.Decimal(10, 2)
   ppmVisits         Int                 @default(0)
-  contractValue     Decimal             @default(0) @db.Decimal(14, 2)
+  contractValue     Decimal             @default(0) @db.Decimal(15, 3)
   billingPlan       amc_billing         @default(ONE_TIME)
-  extraCallRate     Decimal?            @db.Decimal(14, 2)
+  extraCallRate     Decimal?            @db.Decimal(15, 3)
   sla               Json?
   coverageHours     Json?
   siteAddress       String?             @db.Text
@@ -1240,7 +1269,7 @@ model amccontract {
   notes             String?             @db.Text
   paymentStatus     String?             @db.VarChar(50)
   invoiceRef        String?             @db.VarChar(100)
-  ownerId           String
+  ownerId           String?
   defaultEngineerId String?
   createdById       String
   renewedFromId     String?             @unique
@@ -1252,7 +1281,7 @@ model amccontract {
   updatedAt         DateTime            @updatedAt
   customer          customer            @relation(fields: [customerId], references: [id])
   branch            branch              @relation(fields: [branchId], references: [id])
-  owner             user                @relation("ContractOwner", fields: [ownerId], references: [id])
+  owner             user?               @relation("ContractOwner", fields: [ownerId], references: [id], onDelete: Restrict)
   defaultEngineer   user?               @relation("ContractEngineer", fields: [defaultEngineerId], references: [id])
   createdBy         user                @relation("ContractCreator", fields: [createdById], references: [id])
   renewedFrom       amccontract?        @relation("ContractRenewal", fields: [renewedFromId], references: [id])
@@ -1556,4 +1585,119 @@ model incentivequarter {
 
   @@unique([quarterKey, branchId])
   @@index([quarterKey])
+}
+
+/// The owner asks a colleague to take a record over. The owner changes only when it is accepted.
+model transferrequest {
+  id          String          @id @default(cuid())
+  recordType  String          @db.VarChar(20)
+  recordId    String
+  label       String          @db.VarChar(250)
+  branchId    String
+  fromId      String
+  toId        String
+  reason      String          @db.VarChar(500)
+  status      transfer_status @default(PENDING)
+  response    String?         @db.VarChar(500)
+  decidedById String?
+  decidedAt   DateTime?
+  openKey     String?         @unique @db.VarChar(220) // set only while waiting: one waiting request per record
+  createdAt   DateTime        @default(now())
+
+  branch    branch @relation(fields: [branchId], references: [id])
+  from      user   @relation("TransferFrom", fields: [fromId], references: [id], onDelete: Cascade)
+  to        user   @relation("TransferTo", fields: [toId], references: [id], onDelete: Cascade)
+  decidedBy user?  @relation("TransferDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+
+  @@index([toId, status])
+  @@index([fromId, status])
+  @@index([branchId, status])
+  @@index([recordType, recordId])
+  @@index([decidedById])
+}
+
+enum transfer_status {
+  PENDING
+  ACCEPTED
+  DECLINED
+  CANCELLED
+}
+
+// ─── Flag Center: only what people raise or answer is stored; every other flag is worked out from the records ───
+model flag {
+  id          String      @id @default(cuid())
+  title       String      @db.VarChar(200)
+  note        String?     @db.VarChar(1000)
+  isUrgent    Boolean     @default(false)
+  dueDate     DateTime    @db.Date
+  recordType  String?     @db.VarChar(20)
+  recordId    String?
+  label       String?     @db.VarChar(250)
+  sourceKey   String?     @db.VarChar(191) // the flag this was handed over from
+  status      flag_status @default(OPEN)
+  response    String?     @db.VarChar(1000)
+  branchId    String
+  createdById String
+  assigneeId  String
+  openKey     String?     @unique @db.VarChar(191) // set only while waiting on a colleague
+  doneAt      DateTime?
+  closedAt    DateTime?
+  createdAt   DateTime    @default(now())
+
+  branch    branch @relation(fields: [branchId], references: [id])
+  createdBy user   @relation("FlagCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  assignee  user   @relation("FlagAssignee", fields: [assigneeId], references: [id], onDelete: Cascade)
+
+  @@index([assigneeId, status])
+  @@index([createdById, status])
+  @@index([branchId])
+}
+
+enum flag_status {
+  OPEN
+  DONE
+  CLOSED
+  CANCELLED
+}
+
+model flagaction {
+  id        Int             @id @default(autoincrement())
+  userId    String
+  flagKey   String          @db.VarChar(191)
+  action    flagaction_kind
+  until     DateTime?       @db.Date
+  note      String?         @db.VarChar(1000)
+  createdAt DateTime        @default(now())
+  user      user            @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, flagKey])
+}
+
+enum flagaction_kind {
+  SNOOZE
+  WAKE
+  DONE
+  DIGEST
+}
+
+model leadacceptance {
+  leadId       String            @id
+  userId       String
+  assignedById String
+  status       acceptance_status @default(PENDING)
+  reason       String?           @db.VarChar(500)
+  assignedAt   DateTime
+  answeredAt   DateTime?
+  lead         lead              @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  user         user              @relation("AcceptanceOwner", fields: [userId], references: [id], onDelete: Cascade)
+  assignedBy   user              @relation("AcceptanceAssigner", fields: [assignedById], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@index([assignedById, status])
+}
+
+enum acceptance_status {
+  PENDING
+  ACCEPTED
+  DECLINED
 }

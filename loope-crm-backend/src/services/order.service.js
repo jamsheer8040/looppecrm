@@ -4,7 +4,14 @@ const eventBus = require('../utils/eventBus');
 const Triggers = require('../automation/triggers');
 
 const prisma = new PrismaClient();
-const { branchFilter, assertBranchAccess } = require('../utils/branchScope');
+const { branchFilter, resolveActiveBranchId, assertBranchAccess } = require('../utils/branchScope');
+const { loadMoney } = require('../utils/branchCurrency');
+const { setFirstOwner } = require('../utils/accountOwner');
+const { changeAssignee, notifyAssigned } = require('../utils/assignee');
+
+// Agents see orders assigned to them, unassigned ones (which they can take), and orders from their deals or quotations.
+const agentOrders = user => ({ OR: [{ assignedToId: user.id }, { assignedToId: null }, { deal: { ownerId: user.id } }, { quote: { OR: [{ createdById: user.id }, { assignedToId: user.id }] } }] });
+const ownsOrder = (order, user) => order.assignedToId === null || [order.assignedToId, order.deal?.ownerId, order.quote?.createdById, order.quote?.assignedToId].includes(user.id);
 
 /**
  * Get Orders with visibility rules
@@ -22,12 +29,12 @@ const getOrders = async (params, requestingUser, req = null) => {
   }
 
 
-  // Visibility Rules: Agents see orders where they own the associated deal
+  // Visibility Rules: Agents see orders assigned to them or from their deals
   if (requestingUser.role === 'AGENT') {
-    where.AND.push({
-      deal: { ownerId: requestingUser.id }
-    });
+    where.AND.push(agentOrders(requestingUser));
   }
+
+  if (params.assignedToId) where.AND.push({ assignedToId: params.assignedToId === 'unassigned' ? null : params.assignedToId });
 
   if (params.stage) {
     where.AND.push({
@@ -53,6 +60,10 @@ const getOrders = async (params, requestingUser, req = null) => {
     }
   }
   if (customerId) where.AND.push({ customerId });
+  if (params.search) {
+    const contains = String(params.search).trim().slice(0, 100);
+    where.AND.push({ OR: [{ orderNumber: { contains } }, { customer: { name: { contains } } }, { customer: { company: { contains } } }, { deal: { title: { contains } } }] });
+  }
 
   const [orders, total] = await Promise.all([
     prisma.salesorder.findMany({
@@ -63,6 +74,7 @@ const getOrders = async (params, requestingUser, req = null) => {
       include: {
         customer: true,
         deal: { select: { id: true, title: true, ownerId: true } },
+        assignedTo: { select: { id: true, name: true } },
         executionStages: true,
         branch: { select: { id: true, name: true, code: true, color: true } }
       }
@@ -90,6 +102,8 @@ const getOrderById = async (id, requestingUser) => {
     include: {
       customer: true,
       deal: { select: { id: true, title: true, ownerId: true } },
+      quote: { select: { createdById: true, assignedToId: true, currency: true, exchangeRate: true, currencyTotal: true } },
+      assignedTo: { select: { id: true, name: true } },
       items: true,
       executionStages: { orderBy: { order: 'asc' } },
       task: true
@@ -101,7 +115,7 @@ const getOrderById = async (id, requestingUser) => {
   assertBranchAccess(order, requestingUser);
 
   // Visibility check
-  if (requestingUser.role === 'AGENT' && order.deal.ownerId !== requestingUser.id) {
+  if (requestingUser.role === 'AGENT' && !ownsOrder(order, requestingUser)) {
     throw new Error('Unauthorized access to this order');
   }
 
@@ -165,6 +179,16 @@ const updateOrderStatus = async (orderId, newStatus, requestingUser) => {
   return updatedOrder;
 };
 
+/** Hand an order to someone else, or leave it unassigned (null). */
+const assignOrder = async (id, assignedToId, requestingUser) => {
+  const order = await getOrderById(id, requestingUser);
+  await changeAssignee(prisma, assignedToId, order.assignedToId, requestingUser, order.branchId);
+  const saved = await prisma.salesorder.update({ where: { id }, data: { assignedToId }, select: { id: true, assignedTo: { select: { id: true, name: true } } } });
+  if (assignedToId !== order.assignedToId) await setFirstOwner(prisma, { customerId: order.customerId, userId: assignedToId, actorId: requestingUser.id });
+  if (assignedToId !== order.assignedToId) await notifyAssigned(assignedToId, requestingUser, 'Sales order assigned to you', order.orderNumber, id, 'ORDER');
+  return saved;
+};
+
 /**
  * Get Order Summary
  */
@@ -173,25 +197,27 @@ const getOrderSummary = async (requestingUser) => {
     ...branchFilter(requestingUser)
   };
   if (requestingUser.role === 'AGENT') {
-    where.deal = { ownerId: requestingUser.id };
+    Object.assign(where, { AND: [agentOrders(requestingUser)] });
   }
 
-  const [totalOrders, byStatus, aggregate] = await Promise.all([
+  const [totalOrders, byStatus, revenue, money] = await Promise.all([
     prisma.salesorder.count({ where }),
     prisma.salesorder.groupBy({
       by: ['status'],
       where,
       _count: { id: true }
     }),
-    prisma.salesorder.aggregate({
-      where,
+    prisma.salesorder.groupBy({
+      by: ['branchId'],
+      where: { ...where, status: { not: 'CANCELLED' } }, // a cancelled order is not revenue
       _sum: { totalAmount: true }
-    })
+    }),
+    loadMoney(prisma)
   ]);
 
   const completedOrders = byStatus.find(s => s.status === 'COMPLETED')?._count?.id || 0;
   const activeOrders = byStatus.filter(s => ['NEW', 'PROCESSING', 'QUALITY_CHECK', 'SHIPPING', 'DELIVERED'].includes(s.status)).reduce((sum, s) => sum + s._count.id, 0);
-  const totalRevenue = aggregate._sum.totalAmount ? Number(aggregate._sum.totalAmount) : 0;
+  const totalRevenue = money.view(resolveActiveBranchId(requestingUser)).sum(revenue, r => r._sum.totalAmount);
 
   const recentOrders = await prisma.salesorder.findMany({
     where,
@@ -207,5 +233,6 @@ module.exports = {
   getOrders,
   getOrderById,
   updateOrderStatus,
+  assignOrder,
   getOrderSummary
 };

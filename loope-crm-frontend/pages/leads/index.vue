@@ -34,11 +34,15 @@
             </button>
           </div>
 
-          <UiButton @click="handleCreate" :disabled="isAllBranchesView">
+          <UiButton v-if="canCreate" variant="secondary" :disabled="isAllBranchesView" data-import-leads @click="showImport = true">
+            <template #leading><Upload class="w-4 h-4" /></template>
+            Import
+          </UiButton>
+          <UiButton v-if="canCreate" @click="handleCreate" :disabled="isAllBranchesView">
             <template #leading><Plus class="w-4 h-4" /></template>
             New Lead
           </UiButton>
-          <p v-if="isAllBranchesView" class="text-[10px] text-amber-600 font-semibold mt-1">Switch to a specific branch to add leads</p>
+          <p v-if="canCreate && isAllBranchesView" class="text-[10px] text-amber-600 font-semibold mt-1">Switch to a specific branch to add leads</p>
         </div>
       </div>
 
@@ -70,6 +74,12 @@
             :options="statusOptions"
             class="w-full md:w-36"
           />
+          <UiSelect
+            v-model="dueFilter"
+            :options="dueOptions"
+            class="w-full md:w-40"
+            data-lead-due-filter
+          />
           <UiBrandMultiSelect
             v-model="brandFilter"
             class="w-full md:w-52"
@@ -77,7 +87,7 @@
           <UiSelect
             v-if="isAdminOrManager"
             v-model="assignedFilter"
-            placeholder="All Assigned"
+            placeholder="All Owners"
             :options="userOptions"
             class="w-full md:w-44"
           />
@@ -92,6 +102,9 @@
 
     <!-- List View -->
     <div v-if="view === 'list'" class="space-y-4 pt-4">
+      <p v-if="leadsStore.error" role="alert" class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-crm-danger" data-leads-error>
+        {{ leadsStore.error }} <button type="button" class="underline font-semibold" @click="refreshResults">Retry</button>
+      </p>
       <UiTable
         class="lead-list-table"
         :columns="columns"
@@ -99,6 +112,8 @@
         :loading="leadsStore.loading"
         clickable
         sticky-headers
+        :sort="sort"
+        @sort="toggleSort"
         @row-click="goToLead"
       >
         <template #row="{ item }">
@@ -175,27 +190,28 @@
             <td class="py-4 px-5">
               <div class="flex items-center gap-2">
                 <UiAvatar :name="item.assignedTo?.name || 'Unassigned'" size="sm" />
-                <span class="text-xs whitespace-nowrap">{{ shortAssigneeName(item.assignedTo?.name) }}</span>
+                <span class="text-xs whitespace-nowrap truncate max-w-[140px]" :class="item.assignedTo ? '' : 'text-crm-muted'" :title="item.assignedTo?.name || 'Unassigned'" data-lead-assignee>{{ item.assignedTo?.name || 'Unassigned' }}</span>
+                <UiTakeButton v-if="!item.assignedTo && canTake" type="lead" :id="item.id" @taken="refreshResults" />
               </div>
             </td>
             <td class="py-4 px-5">
               <div class="flex items-center gap-1" @click.stop>
                 <button 
-                  v-if="!item.deals?.length"
-                  @click="convertLeadToDeal(item)" 
+                  v-if="canConvert && (item.assignedTo || isManager) && !item.deals?.length && !isClosedLead(item)"
+                  @click="convertLeadToDeal(item)"  
                   title="Convert to Deal"
                   class="p-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 transition-colors"
                 >
                   <CreditCard class="w-3.5 h-3.5" />
                 </button>
-                <div 
-                  v-else
+                <div
+                  v-else-if="item.deals?.length"
                   title="Converted to Deal"
                   class="p-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200/60 opacity-80 cursor-default"
                 >
                   <Check class="w-3.5 h-3.5 text-emerald-600" />
                 </div>
-                <button @click="editLead(item)" class="p-1.5 rounded-lg hover:bg-crm-raised text-crm-muted hover:text-crm-text transition-colors">
+                <button v-if="canEdit && (item.assignedTo || isManager)" title="Edit lead" @click="editLead(item)" class="p-1.5 rounded-lg hover:bg-crm-raised text-crm-muted hover:text-crm-text transition-colors">
                   <Edit2 class="w-3.5 h-3.5" />
                 </button>
               </div>
@@ -266,6 +282,7 @@
       @saved="refreshResults"
     />
 
+    <LeadsImportModal v-model="showImport" @imported="refreshResults" />
     <LeadsStageModal v-model="showStageModal" :lead="stageLead" :initial-status="stageTarget" @saved="handleStageSaved" />
     <DealsDealFormModal
       v-model="showConvertModal"
@@ -281,7 +298,7 @@
 import { dueLabel, leadDate, dubaiToday } from '~/utils/leadDates';
 import { 
   List, Kanban, Plus, Search, 
-  Edit2, Phone, Mail, CreditCard, Check
+  Edit2, Phone, Mail, CreditCard, Check, Upload
 } from 'lucide-vue-next';
 
 
@@ -299,16 +316,38 @@ const api = useApi();
 
 const view = ref(route.query.view || 'list');
 const search = ref('');
+const searchTerm = useDebounce(search, 300); // wait for a pause in typing before asking the server
 const statusFilter = ref('');
-// Converted leads leave the active list and Kanban; this filter shows them in the list.
+const dueFilter = ref('');
+const dueOptions = [
+  { label: 'Any follow-up', value: '' },
+  { label: 'Overdue', value: 'overdue' },
+  { label: 'Due today', value: 'today' },
+  { label: 'Next 7 days', value: 'week' }
+];
+// null = most recently updated first. Clicking a column: first order, reversed, then back to default.
+const sort = ref(null);
+const FIRST_DIR = { createdAt: 'desc', score: 'desc' };
+function toggleSort(key) {
+  const first = FIRST_DIR[key] || 'asc';
+  if (sort.value?.key !== key) sort.value = { key, dir: first };
+  else sort.value = sort.value.dir === first ? { key, dir: first === 'asc' ? 'desc' : 'asc' } : null;
+}
+// Active hides Lost, Archived and Converted leads. Picking a status still shows that status.
 const convertedFilter = ref('');
-const convertedOptions = [{ label: 'Active leads', value: '' }, { label: 'Converted', value: 'true' }];
+const convertedOptions = [
+  { label: 'Active leads', value: '' },
+  { label: 'Include lost & archived', value: 'all' },
+  { label: 'Converted', value: 'true' }
+];
+const isClosedLead = lead => ['LOST', 'ARCHIVED'].includes(lead.status);
 const brandFilter = ref([]);
 const assignedFilter = ref('');
 const page = ref(1);
 const limit = 20;
 
 const showCreateModal = ref(false);
+const showImport = ref(false);
 const selectedLead = ref(null);
 const prefillCustomer = ref(null);
 const showStageModal = ref(false); const stageLead = ref(null); const stageTarget = ref('');
@@ -374,27 +413,28 @@ const convertLeadToDeal = (lead) => {
 
 const users = ref([]);
 const isAdminOrManager = computed(() => ['SUPER', 'ADMIN', 'MANAGER'].includes(authStore.user?.role));
+// Same rules the server applies, so nobody sees a button that would be refused.
+const canCreate = computed(() => authStore.hasPermission('leads', 'create'));
+const { isManager, canTake } = useAssignees();
+const canEdit = computed(() => authStore.hasPermission('leads', 'edit'));
+const canConvert = computed(() => authStore.hasPermission('leads', 'convert_deal') && authStore.hasPermission('deals', 'create'));
 
 const columns = [
-  { label: 'Created', key: 'createdAt' },
-  { label: 'Name', key: 'name' },
-  { label: 'Brand', key: 'brand' },
+  { label: 'Created', key: 'createdAt', sortable: true },
+  { label: 'Name', key: 'company', sortable: true },
+  { label: 'Brand', key: 'brand', sortable: true },
   { label: 'Phone', key: 'phone' },
   { label: 'Source', key: 'source' },
-  { label: 'Status', key: 'status' },
-  { label: 'Next Follow-up', key: 'nextFollowUpDate' },
-  { label: 'Score', key: 'score', class: 'lead-score-column' },
-  { label: 'Assigned To', key: 'assignedTo' },
+  { label: 'Status', key: 'status', sortable: true },
+  { label: 'Next Follow-up', key: 'nextFollowUpDate', sortable: true },
+  { label: 'Score', key: 'score', class: 'lead-score-column', sortable: true },
+  { label: 'Owner', key: 'assignedTo', sortable: true },
   { label: '', key: 'actions' }
 ];
 
 const sourceLabelMap = ref({ MANUAL: 'Manual Entry', WHATSAPP: 'WhatsApp', IMPORT: 'External Import', WEB: 'Web Form' });
 const sourceLabel = (source) => sourceLabelMap.value[source] || source || '-';
 const contactName = lead => [lead.firstName, lead.lastName].filter(Boolean).join(' ').trim();
-const shortAssigneeName = name => {
-  const letters = Array.from(name?.trim() || '');
-  return letters.length ? letters.slice(0, 4).join('') + (letters.length > 4 ? '..' : '') : 'Unassigned';
-};
 
 const statusOptions = [
   { label: 'All Statuses', value: '' },
@@ -442,12 +482,18 @@ async function refreshResults() {
 const currentParams = computed(() => ({
   page: page.value,
   limit: limit,
-  search: search.value,
+  search: searchTerm.value.trim(),
   status: statusFilter.value,
+  ...(dueFilter.value ? { due: dueFilter.value } : {}),
+  ...(view.value === 'list' && sort.value ? { sort: sort.value.key, dir: sort.value.dir } : {}),
   brandId: Array.isArray(brandFilter.value) ? brandFilter.value.join(',') : brandFilter.value,
   assignedToId: assignedFilter.value,
-  ...(view.value === 'list' && convertedFilter.value ? { converted: convertedFilter.value } : {})
+  ...(view.value === 'list' && convertedFilter.value === 'true' ? { converted: 'true' } : {}),
+  ...(view.value === 'list' && !convertedFilter.value ? { active: 'true' } : {})
 }));
+
+// A changed filter starts again from page 1. Runs immediately, so only one request is sent.
+watch([searchTerm, statusFilter, dueFilter, convertedFilter, brandFilter, assignedFilter, sort], () => { page.value = 1; }, { flush: 'sync', deep: true });
 
 
 // Sync view with URL
@@ -477,7 +523,7 @@ onMounted(async () => {
   }).catch(() => {});
   if (isAdminOrManager.value) {
     try {
-      const response = await api.get('/users');
+      const response = await api.get('/users', { limit: 200 });
       users.value = response.data || response;
     } catch (err) {
       console.error('Failed to fetch users:', err);
@@ -486,11 +532,14 @@ onMounted(async () => {
 });
 
 const userOptions = computed(() => {
-  const options = [{ label: 'All Assigned', value: '' }];
-  users.value.forEach(u => {
-    options.push({ label: u.name, value: u.id });
-  });
-  return options;
+  // Former employees stay listed (marked), because they may still hold leads that need reassigning.
+  const people = users.value.filter(u => u.role !== 'EXTERNAL_ENGINEER')
+    .sort((a, b) => Number(b.isActive) - Number(a.isActive) || a.name.localeCompare(b.name));
+  return [
+    { label: 'All Owners', value: '' },
+    { label: 'Unassigned', value: 'unassigned' },
+    ...people.map(u => ({ label: u.isActive ? u.name : `${u.name} (inactive)`, value: u.id }))
+  ];
 });
 
 const getLeadsByStatus = (status) => {
@@ -502,6 +551,8 @@ const getDisplayLeadsByStatus = status => getLeadsByStatus(status).filter(lead =
 const resetFilters = () => {
   search.value = '';
   statusFilter.value = '';
+  dueFilter.value = '';
+  sort.value = null;
   convertedFilter.value = '';
   brandFilter.value = [];
   assignedFilter.value = '';

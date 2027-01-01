@@ -5,6 +5,7 @@ const { branchFilter, getBranchId } = require('../utils/branchScope');
 const { fail, dubaiDay } = require('../utils/leadLifecycle');
 const { text } = require('../utils/purchase');
 const { getUserPermissions } = require('./privilege.service');
+const { loadMoney } = require('../utils/branchCurrency');
 
 const VALID_SOURCES = new Set(['SUPPLIER', 'MANAGER']);
 const SORT_FIELDS = {
@@ -127,11 +128,7 @@ async function syncQuoteCostHistory(quote, itemsList = [], user) {
     : [];
   const supplierById = new Map(suppliers.map(s => [s.id, s.name]));
 
-  let currency = 'AED';
-  try {
-    const curSetting = await prisma.systemsetting.findUnique({ where: { key: 'defaultCurrency' } });
-    if (curSetting?.value && /^[A-Z]{3}$/.test(curSetting.value)) currency = curSetting.value;
-  } catch { /* keep AED default */ }
+  const currency = (await loadMoney(prisma)).codeFor(quote.branchId);
 
   const rows = [];
   for (const it of mapped) {

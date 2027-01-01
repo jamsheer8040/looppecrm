@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const loadModule = require('./helpers/load-module');
+const withMoney = require('./helpers/with-money');
 const { leadFields } = require('../src/utils/leadFields');
 
 function buildLeadService({ existingByPhone = null, customers = {}, leadsById = {}, matchCustomers = [], matchLeads = [] } = {}) {
@@ -25,7 +26,7 @@ function buildLeadService({ existingByPhone = null, customers = {}, leadsById = 
     }
   };
   const service = loadModule('src/services/lead.service.js', {
-    '@prisma/client': { PrismaClient: class { constructor() { return db; } } },
+    '@prisma/client': { PrismaClient: class { constructor() { return withMoney(db); } } },
     './settings.service': { getLeadConfig: async () => null },
     './privilege.service': { getUserPermissions: async () => ({ effectivePermissions: { leads: { create: true, view: true, edit: true, assign: true, scope: 'ALL' } } }) },
     '../utils/eventBus': { emit() {} }
@@ -44,7 +45,7 @@ test('leadFields validates subject, urgency, linkedCustomerId, and parentLeadId'
 
 test('Linking a new lead to an existing customer reuses the customer phone without 409 conflict and inherits firm industry', async () => {
   const { service, created, user } = buildLeadService({
-    customers: { cust_1: { id: 'cust_1', branchId: 'home', leadId: 'lead_origin', lead: { industry: 'Healthcare' } } },
+    customers: { cust_1: { id: 'cust_1', branchId: 'home', leadId: 'lead_origin', accountManagerId: 'manager_1', lead: { industry: 'Healthcare' } } },
     existingByPhone: { id: 'lead_origin', linkedCustomerId: null, parentLeadId: null, customer: { id: 'cust_1' } }
   });
   const saved = await service.createLead({
@@ -59,6 +60,7 @@ test('Linking a new lead to an existing customer reuses the customer phone witho
   assert.equal(created[0].industry, 'Healthcare');
   assert.equal(created[0].phone, '+971501112222');
   assert.equal(created[0].normalizedPhone, null);
+  assert.equal(created[0].assignedToId, 'manager_1'); // goes to the customer's account manager
 });
 
 test('Linking a repeat inquiry to an existing company lead flattens to root lead and shares phone safely', async () => {
@@ -90,7 +92,7 @@ test('Linking refuses phone collisions belonging to an unrelated customer or lea
 
 test('convertToOrder reuses linkedCustomerId on repeat-inquiry leads without creating a duplicate customer', async () => {
   const committed = [];
-  const existingCustomer = { id: 'cust_existing', leadId: 'lead_origin', branchId: 'home', status: 'APPROVED' };
+  const existingCustomer = { id: 'cust_existing', leadId: 'lead_origin', branchId: 'home', status: 'APPROVED', accountManagerId: 'sara' };
   const lead = {
     id: 'lead_repeat',
     branchId: 'home',
@@ -123,6 +125,7 @@ test('convertToOrder reuses linkedCustomerId on repeat-inquiry leads without cre
     salesorder: { findFirst: async () => null },
     customer: { findUnique: async () => existingCustomer },
     $transaction: async cb => cb({
+      user: { findUnique: async () => ({ id: 'sara', isActive: true, role: 'AGENT', branchId: 'home', allowedBranches: [] }) },
       quote: { updateMany: async () => ({ count: 1 }) },
       lead: { findUnique: async () => lead, updateMany: async () => ({ count: 1 }) },
       customer: {
@@ -139,7 +142,7 @@ test('convertToOrder reuses linkedCustomerId on repeat-inquiry leads without cre
     })
   };
   const quoteService = loadModule('src/services/quote.service.js', {
-    '@prisma/client': { PrismaClient: class { constructor() { return db; } } },
+    '@prisma/client': { PrismaClient: class { constructor() { return withMoney(db); } } },
     '../socket': { getIo: () => null },
     '../utils/eventBus': { emit() {} }
   });

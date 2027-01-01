@@ -65,8 +65,8 @@
     <div class="flex items-center justify-between mt-auto pt-2 border-t border-crm-border/50">
       <div class="flex items-center gap-2">
         <UiAvatar :name="lead.assignedTo?.name || 'Unassigned'" size="sm" />
-        <div class="text-[9px] font-bold text-crm-muted uppercase tracking-wider">
-          {{ lead.assignedTo?.name ? lead.assignedTo.name.split(' ')[0] : 'Unassigned' }}
+        <div class="text-[10px] font-semibold text-crm-muted truncate max-w-[110px]" :title="lead.assignedTo?.name || 'Unassigned'">
+          {{ lead.assignedTo?.name || 'Unassigned' }}
         </div>
       </div>
       
@@ -75,7 +75,7 @@
           <Phone class="w-3 h-3" />
         </div>
         <button
-          v-if="!lead.deals?.length"
+          v-if="canConvert && !lead.deals?.length && !['LOST', 'ARCHIVED'].includes(lead.status)"
           type="button"
           @click.stop="$emit('convert', lead)"
           title="Convert Lead to Deal"
@@ -85,7 +85,7 @@
           <ArrowRight class="w-3 h-3" />
         </button>
         <div
-          v-else
+          v-else-if="lead.deals?.length"
           title="Converted to Deal"
           class="p-1 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/60 flex items-center gap-1 px-1.5 opacity-80 cursor-default"
         >
@@ -103,6 +103,7 @@ import { Phone, ArrowRight, Check, GripVertical } from 'lucide-vue-next';
 
 
 const auth = useAuthStore();
+const canConvert = computed(() => auth.hasPermission('leads', 'convert_deal') && auth.hasPermission('deals', 'create'));
 
 defineProps({
   preview: Boolean,

@@ -5,11 +5,11 @@
     <template v-if="poc">
       <div class="flex flex-wrap items-center justify-between gap-4">
         <div><NuxtLink to="/pocs" class="text-xs text-crm-accent">← All POCs</NuxtLink><h1 class="text-2xl font-bold text-crm-text mt-2 break-words">{{ poc.title }}</h1><p class="text-sm text-crm-muted mt-1">{{ statusLabel }} · {{ poc.customer?.name || poc.lead?.company }}</p></div>
-        <div v-if="canEdit" class="flex flex-wrap gap-3">
+        <div class="flex flex-wrap gap-3"><UiFlag type="poc" size="md" :id="poc.id" :label="poc.title" /><template v-if="canEdit">
           <UiButton v-if="poc.status !== 'COMPLETED'" variant="secondary" @click="showEdit = true">Edit POC</UiButton>
           <UiButton v-if="poc.status === 'PLANNED'" :loading="saving" @click="start">Start POC</UiButton>
           <UiButton v-if="poc.status === 'IN_PROGRESS'" @click="showComplete = true">Complete POC</UiButton>
-        </div>
+        </template></div>
       </div>
       <TicketsLinked field="pocId" :id="poc.id" :label="poc.title" :offer="{ type: 'POC', text: 'Create POC Ticket', prompt: 'Schedule engineer work for this POC with a ticket.' }" />
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
@@ -21,7 +21,7 @@
             <div><dt class="text-xs text-crm-muted mb-1">Planned End</dt><dd>{{ day(poc.plannedEndDate) }}</dd></div>
             <div><dt class="text-xs text-crm-muted mb-1">Actual Start</dt><dd>{{ format(poc.startedAt) }}</dd></div>
             <div><dt class="text-xs text-crm-muted mb-1">Actual Completion</dt><dd>{{ format(poc.completedAt) }}</dd></div>
-            <div><dt class="text-xs text-crm-muted mb-1">Assigned To</dt><dd>{{ poc.assignedTo?.name }}</dd></div>
+            <div><dt class="text-xs text-crm-muted mb-1">Assigned To</dt><dd><UiAssigneePicker :person="poc.assignedTo" :can-change="canEdit && poc.status !== 'COMPLETED' && auth.hasPermission('pocs', 'assign') && ['SUPER', 'ADMIN', 'MANAGER'].includes(auth.user?.role)" :save="saveAssignee" /></dd></div>
             <div><dt class="text-xs text-crm-muted mb-1">Created By</dt><dd>{{ poc.createdBy?.name }}</dd></div>
           </dl>
           <p v-if="poc.description" class="text-sm whitespace-pre-wrap break-words text-crm-text-secondary mt-5">{{ poc.description }}</p>
@@ -64,6 +64,7 @@ const sourceLink = computed(() => { const path = { LEAD: 'leads', DEAL: 'deals',
 const day = value => value?.slice(0, 10) || '—';
 const format = value => value ? new Date(value).toLocaleString('en-GB', { timeZone: 'Asia/Dubai' }) : 'Not yet';
 async function load() { error.value = ''; try { poc.value = await api.get(`/pocs/${route.params.id}`); } catch (err) { poc.value = null; error.value = err.data?.message || 'Could not load POC'; } }
+async function saveAssignee(assignedToId) { poc.value = await api.patch(`/pocs/${poc.value.id}/assignee`, { assignedToId, expectedRevision: poc.value.revision }); }
 async function start() { if (saving.value) return; saving.value = true; error.value = ''; try { poc.value = await api.post(`/pocs/${poc.value.id}/start`, { expectedRevision: poc.value.revision }); } catch (err) { error.value = err.data?.message || 'Could not start POC'; } finally { saving.value = false; } }
 async function complete() {
   if (saving.value) return;

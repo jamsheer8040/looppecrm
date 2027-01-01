@@ -15,6 +15,7 @@ const io = socketUtil.init(server, config);
 require('./src/automation');
 require('./src/services/pocReminder.service').startReminders();
 require('./src/services/ticketJob.service').startTicketJob();
+require('./src/services/flag.service').startDigests();
 
 // 4. Start server
 const PORT = config.port;

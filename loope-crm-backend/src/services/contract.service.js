@@ -3,9 +3,13 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { branchFilter, assertBranchAccess } = require('../utils/branchScope');
+const { loadMoney } = require('../utils/branchCurrency');
+const { roundTo } = require('../utils/quoteDiscount');
 const { getUserPermissions } = require('./privilege.service');
 const settingsService = require('./ticketSettings.service');
 const amc = require('../utils/amc');
+const { currentManager, setFirstOwner } = require('../utils/accountOwner');
+const { newAssignee, changeAssignee, notifyAssigned } = require('../utils/assignee');
 
 const fail = (message, statusCode = 400, extra) => { throw { statusCode, message, ...(extra || {}) }; };
 const person = { select: { id: true, name: true, role: true } };
@@ -36,7 +40,8 @@ async function rules(user, action = 'view') {
   if (!entry[action]) fail(`Contract ${action} permission required`, 403);
   return entry;
 }
-const ownScope = user => ({ OR: [{ ownerId: user.id }, { createdById: user.id }, { defaultEngineerId: user.id }, { customer: { accountManagerId: user.id } }] });
+// Sales agents also see unassigned contracts, which they can take.
+const ownScope = user => ({ OR: [...(user.role === 'AGENT' ? [{ ownerId: null }] : []), { ownerId: user.id }, { createdById: user.id }, { defaultEngineerId: user.id }, { customer: { accountManagerId: user.id } }] });
 const scoped = (user, permissions) => (user.role !== 'SUPER' && permissions.scope !== 'ALL') ? [ownScope(user)] : [];
 
 async function load(id, user, action = 'view', include = detailInclude) {
@@ -142,10 +147,11 @@ const text = (v, max, label, required = false) => {
   if (typeof v !== 'string' || v.trim().length > max) fail(`${label} must be text up to ${max} characters`);
   const t = v.trim(); if (required && !t) fail(`${label} is required`); return t || null;
 };
-const money = (v, label, required = false) => {
+// decimals: of the branch's base currency
+const money = (v, label, decimals, required = false) => {
   if (v == null || v === '') { if (required) fail(`${label} is required`); return null; }
   const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > 1e11) fail(`${label} must be a positive amount`);
-  return Math.round(n * 100) / 100;
+  return roundTo(n, decimals);
 };
 
 function slaInput(v) {
@@ -276,18 +282,14 @@ async function fields(input, { customer, branchId, partial }) {
   parseModeEntitlement('remoteCallUnit', 'remoteCallsLimit', 'Remote support');
   parseModeEntitlement('onsiteCallUnit', 'onsiteCallsLimit', 'Onsite support');
   if (has('ppmVisits')) { const n = Number(input.ppmVisits ?? 0); if (!Number.isInteger(n) || n < 0 || n > 52) fail('Preventive visits must be 0 to 52'); data.ppmVisits = n; }
-  if (has('contractValue')) data.contractValue = money(input.contractValue, 'Contract value', true);
+  const decimals = has('contractValue') || has('extraCallRate') ? (await loadMoney(prisma)).decimalsFor(branchId) : 2;
+  if (has('contractValue')) data.contractValue = money(input.contractValue, 'Contract value', decimals, true);
   if (has('billingPlan')) { if (!BILLING.includes(input.billingPlan)) fail('Choose a billing plan'); data.billingPlan = input.billingPlan; }
-  if (has('extraCallRate')) data.extraCallRate = money(input.extraCallRate, 'Extra call rate');
+  if (has('extraCallRate')) data.extraCallRate = money(input.extraCallRate, 'Extra call rate', decimals);
   if (has('sla')) data.sla = slaInput(input.sla);
   if (has('coverageHours')) data.coverageHours = hoursInput(input.coverageHours);
   for (const [k, max, label] of [['siteAddress', 2000, 'Site address'], ['siteContactName', 150, 'Site contact'], ['siteContactPhone', 50, 'Site contact phone'], ['terms', 20000, 'Terms'], ['notes', 5000, 'Notes'], ['paymentStatus', 50, 'Payment status'], ['invoiceRef', 100, 'Invoice reference']])
     if (has(k)) data[k] = text(input[k], max, label);
-  if (has('ownerId') && input.ownerId) {
-    const owner = await prisma.user.findUnique({ where: { id: input.ownerId } });
-    if (!owner?.isActive) fail('Select an active account owner');
-    data.ownerId = owner.id;
-  }
   if (has('defaultEngineerId')) {
     if (input.defaultEngineerId && !await canBeEngineer(input.defaultEngineerId, branchId)) fail('Select an engineer who can work tickets in this branch');
     data.defaultEngineerId = input.defaultEngineerId || null;
@@ -313,7 +315,8 @@ async function createContract(input, user) {
   assertBranchAccess({ branchId: customer.branchId }, user);
   const data = await fields({ coverage: 'COMPREHENSIVE', billingPlan: 'ONE_TIME', contractValue: 0, ppmVisits: 0, ...input }, { customer, branchId: customer.branchId, partial: false });
   const assets = await assetsInput(input.assets || [], customer.id);
-  const ownerId = data.ownerId || customer.accountManagerId || user.id;
+  // Starts with the customer's owner; without one, the signed-in user. null leaves it unassigned.
+  const ownerId = await newAssignee(prisma, input.ownerId, user, customer.branchId, (await currentManager(prisma, customer.id))?.id || user.id);
   const siteAddress = data.siteAddress || customer.shippingAddress || null;
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
@@ -322,10 +325,17 @@ async function createContract(input, user) {
         assets: { create: assets.map(({ id, ...a }) => a) },
         events: { create: { actorId: user.id, kind: 'CREATED', message: 'Contract drafted' } } } }));
       await grantDefaultEngineer(created.id, user);
+      await ownerSet(created, ownerId, user);
       return getContract(created.id, user);
     } catch (err) { if (err.code !== 'P2002') throw err; }
   }
   fail('Could not allocate a contract number. Try again.', 409);
+}
+
+// The first person given a contract becomes the owner of a customer without one.
+async function ownerSet(contract, ownerId, user) {
+  await setFirstOwner(prisma, { customerId: contract.customerId, userId: ownerId, actorId: user.id });
+  await notifyAssigned(ownerId, user, 'AMC contract assigned to you', `${contract.contractNumber} · ${contract.title}`, contract.id, 'CONTRACT');
 }
 
 async function updateContract(id, input, user) {
@@ -338,7 +348,11 @@ async function updateContract(id, input, user) {
     const locked = Object.keys(input).filter(k => !ACTIVE_EDITABLE.includes(k));
     if (locked.length) fail('Dates, entitlement, SLA and value are fixed once a contract is active. Renew it to change them.', 409);
   } else fail('Only draft or active contracts can be edited', 409);
+  if (user.role === 'AGENT' && contract.ownerId === null && contract.createdById !== user.id) fail('Take this contract before changing it', 403);
   const data = await fields(input, { branchId: contract.branchId, partial: true });
+  const ownerId = input.ownerId === undefined || input.ownerId === '' ? contract.ownerId : input.ownerId;
+  const ownerChanged = ownerId !== contract.ownerId;
+  if (ownerChanged) { await changeAssignee(prisma, ownerId, contract.ownerId, user, contract.branchId); data.ownerId = ownerId; }
   const assets = 'assets' in input ? await assetsInput(input.assets, contract.customerId) : null;
   await prisma.$transaction(async tx => {
     const r = await tx.amccontract.updateMany({ where: { id, revision: contract.revision }, data: { ...data, revision: { increment: 1 } } });
@@ -358,6 +372,7 @@ async function updateContract(id, input, user) {
     if (changed.length) await tx.amcevent.create({ data: { contractId: id, actorId: user.id, kind: 'UPDATED', message: `Updated ${changed.map(k => LABELS[k] || k).join(', ')}` } });
   });
   await grantDefaultEngineer(id, user);
+  if (ownerChanged) await ownerSet(contract, ownerId, user);
   return getContract(id, user);
 }
 
@@ -474,8 +489,7 @@ async function documentDataFor(contract) {
   const usage = amc.usageSummary(contract, await usageFor(id));
   const calls = await prisma.ticket.findMany({ where: { contractId: id, type: { in: ['AMC_CALL', 'PPM'] } },
     select: { ticketNumber: true, type: true, callMode: true, hoursSpent: true, title: true, status: true, createdAt: true, resolvedAt: true, isBillable: true, assignedTo: { select: { name: true } } }, orderBy: { createdAt: 'asc' } });
-  const currencies = await require('./settings.service').getCurrencies().catch(() => []);
-  const currency = (currencies.find(x => x.isDefault) || currencies[0] || { code: 'AED' }).code;
+  const currency = (await loadMoney(prisma)).codeFor(contract.branchId);
   const company = require('./companyProfile.service');
   const issuer = await company.getProfile();
   return { contract, usage, calls, currency, issuer, logo: await company.logoPath(issuer) };

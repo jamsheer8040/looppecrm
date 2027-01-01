@@ -63,6 +63,8 @@
         </div>
       </div>
 
+      <UiSelect v-if="!isEdit && canChoose" v-model="accountManagerId" label="Account Manager" :options="assignees.options.value" :disabled="loading" data-customer-manager />
+
       <div v-if="error" class="p-3 rounded-lg bg-rose-50 border border-rose-100 text-xs text-rose-600 font-medium">
         {{ error }}
       </div>
@@ -99,6 +101,10 @@ const customersStore = useCustomersStore();
 const branchesStore = useBranchesStore();
 const api = useApi();
 const toast = useToast();
+
+const assignees = useAssignees();
+const canChoose = computed(() => assignees.isManager.value && useAuthStore().hasPermission('leads', 'assign'));
+const accountManagerId = ref('');
 
 const loading = ref(false);
 const error = ref(null);
@@ -157,6 +163,8 @@ const resetForm = () => {
 watch(() => props.modelValue, (isOpen) => {
   if (isOpen) {
     loadIndustries();
+    accountManagerId.value = assignees.myId.value;
+    if (!props.customer && canChoose.value) assignees.load();
     if (props.customer) {
       form.name = props.customer.name || '';
       form.company = props.customer.company || '';
@@ -223,7 +231,7 @@ const handleSubmit = async () => {
       savedRecord = await customersStore.updateCustomer(props.customer.id, { ...form });
       toast.showSuccess('Customer updated successfully');
     } else {
-      savedRecord = await customersStore.createCustomer({ ...form });
+      savedRecord = await customersStore.createCustomer({ ...form, ...(canChoose.value ? { accountManagerId: assigneeValue(accountManagerId.value) } : {}) });
       toast.showSuccess('Customer created successfully');
     }
     resetForm();

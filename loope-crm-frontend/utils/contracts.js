@@ -24,10 +24,23 @@ const fmtMode = (label, m) => {
   if (!m) return '';
   if (m.unit === 'UNLIMITED') return `${label}: ${m.callsUsed}/Unlim.`;
   const s = m.unit === 'HOURS' ? 'h' : '';
-  return `${label}: ${m.used}${s}/${m.allowed}${s}`;
+  return `${label}: ${m.used}${s}/${m.allowed}${s}${m.unit === 'SHARED' ? ' shared' : ''}`;
+};
+// Support limits to show: one row when remote and onsite share the same rule, otherwise one row each.
+export const allowanceRows = u => {
+  const row = (key, label, m, callsUsed) => {
+    const s = m.unit === 'HOURS' ? 'h' : '';
+    const limited = m.unit !== 'UNLIMITED';
+    return { key, label, limited, percent: m.percent, usedUp: limited && m.remaining <= 0,
+      used: limited ? `${m.used}${s}` : String(callsUsed), left: limited ? `${m.remaining}${s}` : 'Unlimited', allowed: limited ? `${m.allowed}${s}` : 'Unlimited',
+      text: limited ? `${m.remaining}${s} of ${m.allowed}${s} left` : `${callsUsed} used · unlimited` };
+  };
+  const own = m => ['CALLS', 'HOURS'].includes(m.unit);
+  if (!own(u.remote) && !own(u.onsite)) return [row('ALL', 'Calls', u.remote, u.callsUsed)];
+  return [row('REMOTE', 'Remote help', u.remote, u.remote.callsUsed), row('ONSITE', 'Onsite visits', u.onsite, u.onsite.callsUsed)];
 };
 export const callsText = u => {
-  if (u?.remote || u?.onsite) {
+  if ((u?.remote || u?.onsite) && !(u.remote?.unit === 'SHARED' && u.onsite?.unit === 'SHARED')) {
     const parts = [fmtMode('R', u.remote), fmtMode('O', u.onsite)].filter(Boolean).join(' · ');
     return parts + (u.callsBillable ? ` · ${u.callsBillable} billable` : '');
   }

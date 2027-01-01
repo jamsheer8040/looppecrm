@@ -242,7 +242,7 @@
                       <span class="text-xs px-2 py-0.5 bg-indigo-50 rounded-md text-indigo-600">{{ product.brand?.name || '-' }}</span>
                     </td>
                     <td class="px-4 py-3">
-                      <span class="text-sm font-bold text-crm-text">{{ formatCurrency(product.unitPrice) }}</span>
+                      <span class="text-sm font-bold text-crm-text">{{ formatCurrency(product.unitPrice, currencyStore.codeFor(product.branchId)) }}</span>
                     </td>
                     <td class="px-4 py-3 text-right">
                       <div class="flex items-center justify-end gap-2">
@@ -650,8 +650,8 @@ const handleDeleteProduct = async (product) => {
   }
 };
 
-const formatCurrency = (value) => {
-  return currencyStore.formatCurrency(value);
+const formatCurrency = (value, code) => {
+  return currencyStore.formatCurrency(value, code);
 };
 
 // ── Lead Settings Logic ────────────────────────────────────────────────

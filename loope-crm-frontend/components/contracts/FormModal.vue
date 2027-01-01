@@ -26,16 +26,7 @@
           <div class="rounded-xl border border-crm-border bg-crm-raised/30 p-3 space-y-2">
             <p class="text-xs font-bold text-crm-text">Remote Calls</p>
             <div class="flex items-center gap-2">
-              <select
-                v-model="form.remoteCallUnit"
-                :disabled="active"
-                class="flex-1 bg-white border border-crm-border rounded-lg px-2.5 py-2 text-xs font-semibold text-crm-text focus:outline-none focus:ring-2 focus:ring-crm-accent/20"
-                data-remote-call-unit
-              >
-                <option value="UNLIMITED">Unlimited</option>
-                <option value="CALLS">Limited Calls</option>
-                <option value="HOURS">Limited Hours</option>
-              </select>
+              <UiSelect v-model="form.remoteCallUnit" class="flex-1" aria-label="Remote call limit type" :disabled="active" :options="CALL_UNITS" data-remote-call-unit />
               <input
                 v-if="form.remoteCallUnit !== 'UNLIMITED'"
                 v-model="form.remoteCallsLimit"
@@ -53,16 +44,7 @@
           <div class="rounded-xl border border-crm-border bg-crm-raised/30 p-3 space-y-2">
             <p class="text-xs font-bold text-crm-text">Onsite Calls</p>
             <div class="flex items-center gap-2">
-              <select
-                v-model="form.onsiteCallUnit"
-                :disabled="active"
-                class="flex-1 bg-white border border-crm-border rounded-lg px-2.5 py-2 text-xs font-semibold text-crm-text focus:outline-none focus:ring-2 focus:ring-crm-accent/20"
-                data-onsite-call-unit
-              >
-                <option value="UNLIMITED">Unlimited</option>
-                <option value="CALLS">Limited Calls</option>
-                <option value="HOURS">Limited Hours</option>
-              </select>
+              <UiSelect v-model="form.onsiteCallUnit" class="flex-1" aria-label="Onsite call limit type" :disabled="active" :options="CALL_UNITS" data-onsite-call-unit />
               <input
                 v-if="form.onsiteCallUnit !== 'UNLIMITED'"
                 v-model="form.onsiteCallsLimit"
@@ -78,12 +60,17 @@
           </div>
         </div>
 
+        <div v-if="contract?.callsAllowed != null" data-shared-limit>
+          <UiInput v-model="form.callsAllowed" type="number" min="0" step="1" label="Total call limit (remote and onsite together)" :disabled="active" />
+          <p class="text-xs text-crm-muted mt-1">Applies to whichever of remote or onsite is set to Unlimited above. Clear it to remove this limit.</p>
+        </div>
+
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <UiInput v-model="form.ppmVisits" type="number" min="0" max="52" label="Preventive visits in the period" :disabled="active" />
-          <UiInput v-model="form.extraCallRate" type="number" min="0" step="0.01" label="Extra call rate (beyond allowance)" :disabled="active" />
+          <UiInput v-model="form.extraCallRate" type="number" min="0" step="any" :label="`Extra call rate (${currency}, beyond allowance)`" :disabled="active" />
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <UiInput v-model="form.contractValue" type="number" min="0" step="0.01" label="Contract value" :disabled="active" />
+          <UiInput v-model="form.contractValue" type="number" min="0" step="any" :label="`Contract value (${currency})`" :disabled="active" />
           <UiSelect v-model="form.billingPlan" label="Billing" :options="BILLING" :disabled="active" />
           <UiInput v-model="form.paymentStatus" label="Payment status" placeholder="e.g. Paid, Q1 invoiced" />
         </div>
@@ -120,7 +107,7 @@
       <section class="space-y-3">
         <h4 class="text-xs font-bold uppercase tracking-wider text-crm-muted">People and site</h4>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <UiSelect v-model="form.ownerId" label="Account owner" placeholder="Customer's account manager" :options="people" />
+          <UiSelect v-if="assignees.isManager.value" v-model="form.ownerId" data-contract-owner label="Account owner" placeholder="Choose a person" :options="ownerOptions" />
           <UiSelect v-model="form.defaultEngineerId" label="Default engineer" placeholder="None (use auto-assign)" :options="people" />
         </div>
         <UiInput v-model="form.siteAddress" label="Site address" placeholder="Defaults to the customer's address" />
@@ -175,7 +162,9 @@ import { PRIORITIES } from '~/utils/tickets';
 const props = defineProps({ modelValue: Boolean, contract: { type: Object, default: null }, lockedCustomer: { type: Object, default: null } });
 const emit = defineEmits(['update:modelValue', 'saved']);
 const api = useApi();
+const CALL_UNITS = [{ label: 'Unlimited', value: 'UNLIMITED' }, { label: 'Limited Calls', value: 'CALLS' }, { label: 'Limited Hours', value: 'HOURS' }];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const currency = computed(() => useCurrencyStore().codeFor(props.contract?.branchId || props.lockedCustomer?.branchId || customers.value.find(c => c.value === form.customerId)?.branchId));
 const active = computed(() => props.contract?.status === 'ACTIVE');
 
 const blank = () => ({ customerId: '', title: '', startDate: '', endDate: '', coverage: 'COMPREHENSIVE', callsAllowed: '', remoteCallUnit: 'UNLIMITED', remoteCallsLimit: '', onsiteCallUnit: 'UNLIMITED', onsiteCallsLimit: '', ppmVisits: 4, extraCallRate: '', contractValue: '', billingPlan: 'ONE_TIME',
@@ -184,7 +173,16 @@ const blankAsset = () => ({ description: '', quantity: 1, serialNumber: '', loca
 const form = reactive(blank()); const assets = ref([]);
 const customSla = ref(false); const customHours = ref(false);
 const sla = reactive({}); const hours = reactive({ days: [1, 2, 3, 4, 5, 6], start: '09:00', end: '18:00' });
-const people = ref([]); const customers = ref([]); const customerSearch = ref('');
+const people = ref([]); const me = useAuthStore().user;
+const assignees = useAssignees(); const usual = ref(null); // the customer's owner
+const ownerOptions = computed(() => (props.contract ? o => o : o => withOwner(o, usual.value))([{ label: `Me (${me?.name || 'myself'})`, value: me?.id }, { label: 'Unassigned', value: UNASSIGNED }, ...people.value.filter(p => p.value !== me?.id)]));
+watch(() => [form.customerId, props.modelValue], async ([customerId, open]) => {
+  usual.value = null;
+  if (!customerId || !open || props.contract || !assignees.isManager.value) return;
+  const owner = await api.get('/quotes/default-owner', { customerId }).catch(() => null);
+  if (form.customerId === customerId) usual.value = owner;
+});
+ const customers = ref([]); const customerSearch = ref('');
 const saving = ref(false); const error = ref(''); const importing = ref(false);
 
 watch(() => props.modelValue, async open => {
@@ -204,7 +202,7 @@ watch(() => props.modelValue, async open => {
       remoteCallUnit: c.remoteCallUnit || 'UNLIMITED', remoteCallsLimit: c.remoteCallsLimit ?? '',
       onsiteCallUnit: c.onsiteCallUnit || 'UNLIMITED', onsiteCallsLimit: c.onsiteCallsLimit ?? '',
       ppmVisits: c.ppmVisits,
-      extraCallRate: c.extraCallRate ?? '', contractValue: c.contractValue, billingPlan: c.billingPlan, paymentStatus: c.paymentStatus || '', ownerId: c.ownerId || '', defaultEngineerId: c.defaultEngineerId || '',
+      extraCallRate: c.extraCallRate ?? '', contractValue: c.contractValue, billingPlan: c.billingPlan, paymentStatus: c.paymentStatus || '', ownerId: c.ownerId || UNASSIGNED, defaultEngineerId: c.defaultEngineerId || '',
       siteAddress: c.siteAddress || '', siteContactName: c.siteContactName || '', siteContactPhone: c.siteContactPhone || '', invoiceRef: c.invoiceRef || '', terms: c.terms || '', notes: c.notes || '' });
     assets.value = c.assets.map(a => ({ id: a.id, description: a.description, quantity: a.quantity, serialNumber: a.serialNumber || '', location: a.location || '', productId: a.productId, salesOrderId: a.salesOrderId }));
   } else {
@@ -224,7 +222,7 @@ let timer;
 function findCustomers() {
   clearTimeout(timer);
   timer = setTimeout(async () => {
-    try { customers.value = list(await api.get('/customers', { search: customerSearch.value || undefined, limit: 20 })).map(c => ({ label: [c.name, c.phone].filter(Boolean).join(' · '), value: c.id })); }
+    try { customers.value = list(await api.get('/customers', { search: customerSearch.value || undefined, limit: 20 })).map(c => ({ label: [c.name, c.phone].filter(Boolean).join(' · '), value: c.id, branchId: c.branchId })); }
     catch { customers.value = []; }
   }, 250);
 }
@@ -256,7 +254,7 @@ function payload() {
     terms: form.terms || null, notes: form.notes || null, paymentStatus: form.paymentStatus || null, invoiceRef: form.invoiceRef || null,
     defaultEngineerId: form.defaultEngineerId || null,
     assets: assets.value.filter(a => a.description.trim()).map(a => ({ ...(a.id ? { id: a.id } : {}), description: a.description, quantity: Number(a.quantity) || 1, serialNumber: a.serialNumber || null, location: a.location || null, productId: a.productId || null, salesOrderId: a.salesOrderId || null })) };
-  if (form.ownerId) body.ownerId = form.ownerId;
+  body.ownerId = assigneeValue(form.ownerId);
   if (!active.value) Object.assign(body, {
     startDate: form.startDate, endDate: form.endDate, coverage: form.coverage, callsAllowed: num(form.callsAllowed),
     remoteCallUnit: form.remoteCallUnit, remoteCallsLimit: form.remoteCallUnit === 'UNLIMITED' ? null : num(form.remoteCallsLimit),

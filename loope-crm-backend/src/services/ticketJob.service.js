@@ -76,7 +76,7 @@ async function processContracts(now, settings) {
     if (!claimed.count) continue;
     out.expired++;
     await prisma.amcevent.create({ data: { contractId: c.id, kind: 'EXPIRED', message: 'Contract expired' } });
-    await notifyRef(c.ownerId, 'AMC contract expired', `${c.contractNumber} · ${c.title}`, c.id, 'CONTRACT');
+    for (const u of c.ownerId ? [c.ownerId] : await require('./ticket.service').managersFor(c.branchId)) await notifyRef(u, 'AMC contract expired', `${c.contractNumber} · ${c.title}`, c.id, 'CONTRACT');
   }
 
   // 2. Renewal reminders (e.g. 60, 30 and 7 days before the end), each sent once.
@@ -89,7 +89,7 @@ async function processContracts(now, settings) {
     try { await prisma.amcevent.create({ data: { contractId: c.id, kind: 'REMINDER', dedupeKey: `RENEWAL_${d}`, message: `Renewal reminder: ${left} day${left === 1 ? '' : 's'} left` } }); }
     catch (err) { if (err.code === 'P2002') continue; throw err; }
     out.reminders++;
-    const people = new Set([c.ownerId, ...(await require('./ticket.service').managersFor(c.branchId))]);
+    const people = new Set([c.ownerId, ...(await require('./ticket.service').managersFor(c.branchId))].filter(Boolean));
     for (const u of people) await notifyRef(u, 'AMC contract renewal due', `${c.contractNumber} · ends in ${left} day${left === 1 ? '' : 's'}`, c.id, 'CONTRACT');
   }
 

@@ -125,7 +125,7 @@ async function loadContract(id) {
 function modeAllowanceLabel(m) {
   if (!m || m.unit === 'UNLIMITED') return 'Unlimited';
   const unit = m.unit === 'HOURS' ? 'h' : ' calls';
-  return `${m.remaining}${unit} of ${m.allowed}${unit} left`;
+  return `${m.remaining}${unit} of ${m.allowed}${unit} left${m.unit === 'SHARED' ? ' (remote + onsite)' : ''}`;
 }
 const pickerLabel = computed(() => ({ INSTALLATION: 'Sales order', SUPPORT: 'Customer', POC: 'POC', AMC_CALL: 'Contract', SITE_VISIT: siteFor.value === 'deal' ? 'Deal' : 'Lead' }[form.type] || 'Record'));
 const categoryOptions = computed(() => (settings.value?.categories?.[form.type] || []).map(c => ({ label: c, value: c })));

@@ -14,7 +14,7 @@ const authenticateToken = async (token, secret) => {
   const user = await prisma.user.findUnique({
     where: { id: claims.id },
     select: {
-      id: true, email: true, role: true, branchId: true, isActive: true,
+      id: true, name: true, email: true, role: true, branchId: true, isActive: true,
       allowedBranches: { select: { branchId: true } },
     },
   });

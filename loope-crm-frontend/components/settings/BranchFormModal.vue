@@ -30,6 +30,11 @@
         </div>
       </div>
 
+      <div data-branch-currency>
+        <UiSelect v-model="form.currency" label="Base Currency" :options="currencyOptions" :disabled="loading" />
+        <p class="text-xs text-crm-muted mt-1.5">Prices, quotations, orders and reports of this branch are in this currency. Totals over all branches are converted to {{ company }}. It cannot be changed once the branch has priced records.</p>
+      </div>
+
       <div class="space-y-4">
         <label class="text-xs font-bold text-crm-text uppercase tracking-widest pl-1">Branch Identity Color</label>
         <SettingsColorPickerSwatches v-model="form.color" />
@@ -87,19 +92,29 @@ const form = reactive({
   name: '',
   code: '',
   color: '#6366F1',
+  currency: '',
   isActive: true
 });
+
+const currencyStore = useCurrencyStore();
+const company = computed(() => currencyStore.defaultCurrency.code);
+// Only currencies with an exchange rate can be used.
+const currencyOptions = computed(() => [...new Set([company.value, ...currencyStore.currencies.map(c => c.code).filter(currencyStore.rateOf), form.currency || company.value])]
+  .map(code => ({ label: code === company.value ? `${code} (company currency)` : code, value: code })));
+watch(() => props.modelValue, open => { if (open) currencyStore.fetchCurrencies(); });
 
 watch(() => props.branch, (newVal) => {
   if (newVal) {
     form.name = newVal.name;
     form.code = newVal.code;
     form.color = newVal.color;
+    form.currency = newVal.currency || company.value;
     form.isActive = newVal.isActive;
   } else {
     form.name = '';
     form.code = '';
     form.color = '#6366F1';
+    form.currency = company.value;
     form.isActive = true;
   }
 }, { immediate: true });

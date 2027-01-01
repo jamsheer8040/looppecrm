@@ -5,8 +5,13 @@
         <thead :class="{ 'sticky z-20 top-0 bg-white shadow-sm': stickyHeaders }">
           <slot name="thead">
             <tr>
-              <th v-for="col in columns" :key="col.key" :class="col.class">
-                {{ col.label }}
+              <th v-for="col in columns" :key="col.key" :class="col.class"
+                :aria-sort="!col.sortable ? undefined : sort?.key !== col.key ? 'none' : sort.dir === 'asc' ? 'ascending' : 'descending'">
+                <button v-if="col.sortable" type="button" class="inline-flex items-center gap-1 uppercase tracking-[inherit] font-[inherit] hover:text-crm-accent"
+                  :class="sort?.key === col.key ? 'text-crm-accent' : ''" :data-sort="col.key" @click="$emit('sort', col.key)">
+                  {{ col.label }}<span aria-hidden="true" class="text-[9px]" :class="sort?.key === col.key ? '' : 'opacity-40'">{{ sort?.key !== col.key ? '↕' : sort.dir === 'asc' ? '▲' : '▼' }}</span>
+                </button>
+                <template v-else>{{ col.label }}</template>
               </th>
             </tr>
           </slot>
@@ -60,7 +65,12 @@
 const props = defineProps({
   columns: {
     type: Array,
-    default: () => [] // { label, key }
+    default: () => [] // { label, key, sortable? }
+  },
+  // Current sort { key, dir }, for columns marked sortable; the page handles the 'sort' event.
+  sort: {
+    type: Object,
+    default: null
   },
   items: {
     type: Array,
@@ -71,5 +81,5 @@ const props = defineProps({
   stickyHeaders: Boolean
 });
 
-defineEmits(['row-click']);
+defineEmits(['row-click', 'sort']);
 </script>

@@ -85,7 +85,7 @@
     <!-- Deal Value & Status Badge -->
     <div class="mb-3 flex items-center justify-between">
       <div class="text-lg font-bold text-crm-text">
-        {{ formatCurrency(deal.value, deal.currency) }}
+        {{ formatCurrency(deal.value) }}
       </div>
       <span 
         class="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider shadow-2xs"
@@ -151,7 +151,7 @@ const props = defineProps({
 defineEmits(['dragstart', 'create-quote', 'mark-lost', 'view-deal', 'edit-deal']);
 
 const formatCurrency = (value) => {
-  return currencyStore.formatCurrency(value);
+  return currencyStore.formatCurrency(value, currencyStore.codeFor(props.deal.branchId));
 };
 
 const formatDate = (date) => {

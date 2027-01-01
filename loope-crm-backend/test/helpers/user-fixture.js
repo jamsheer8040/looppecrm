@@ -1,4 +1,5 @@
 const loadModule = require('./load-module');
+const withMoney = require('./with-money');
 
 const defaultActor = { id: 'admin', name: 'Admin', email: 'admin@example.test', role: 'ADMIN', branchId: 'home', allowedBranches: [{ branchId: 'home' }, { branchId: 'extra' }], isActive: true };
 const defaultTarget = { id: 'target', name: 'Target', email: 'target@example.test', role: 'AGENT', branchId: 'home', allowedBranches: [{ branchId: 'home' }], isActive: true, homeAddress: 'Private address', homeEmail: 'private@example.test', customPermissions: null, documents: [{ id: 'document' }] };
@@ -48,7 +49,7 @@ module.exports = function userFixture({ actor = defaultActor, target = defaultTa
       deleteMany: async args => { writes.push(['deleteAllocations', args]); records.get(args.where.userId).allowedBranches = []; },
       createMany: async args => { writes.push(['createAllocations', args]); for (const entry of args.data) records.get(entry.userId).allowedBranches.push({ branchId: entry.branchId }); },
     },
-    branch: { findMany: async args => args.where.id.in.filter(id => ['home', 'extra', 'foreign'].includes(id)).map(id => ({ id })) },
+    branch: { findMany: async args => (args.where?.id.in || []).filter(id => ['home', 'extra', 'foreign'].includes(id)).map(id => ({ id })) },
     roleprivilege: {
       findUnique: async args => matrices.has(args.where.role) ? { permissions: matrices.get(args.where.role) } : null,
       upsert: async args => { writes.push(['role', args]); matrices.set(args.where.role, args.update.permissions); return { permissions: args.update.permissions }; },
@@ -68,7 +69,7 @@ module.exports = function userFixture({ actor = defaultActor, target = defaultTa
     },
   };
   const dependencies = {
-    '@prisma/client': { PrismaClient: class { constructor() { return db; } } },
+    '@prisma/client': { PrismaClient: class { constructor() { return withMoney(db); } } },
     bcryptjs: { hash: async password => `hashed:${password}` },
     '../socket': { disconnectUser: id => disconnected.push(id) },
   };

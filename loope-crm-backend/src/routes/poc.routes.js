@@ -8,6 +8,7 @@ router.get('/source', handler(async req => { await service.rules(req.user, 'crea
 router.post('/', handler(req => service.create(req.body, req.user), 201));
 router.get('/:id', handler(req => service.get(req.params.id, req.user)));
 router.put('/:id', handler(req => service.update(req.params.id, req.body, req.user)));
+router.patch('/:id/assignee', handler(req => service.reassign(req.params.id, req.body, req.user)));
 router.post('/:id/start', handler(req => service.transition(req.params.id, req.body, req.user, 'start')));
 router.post('/:id/complete', handler(req => service.transition(req.params.id, req.body, req.user, 'complete')));
 router.post('/:id/comments', handler(req => service.comment(req.params.id, req.body, req.user), 201));

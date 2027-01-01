@@ -7,11 +7,12 @@ const { branchFilter, getBranchId, assertBranchAccess } = require('../utils/bran
 
 const settingsService = require('./settings.service');
 const { leadFields, validateLeadTransition } = require('../utils/leadFields');
-const { allowedBranchIds } = require('../utils/branchScope');
 const { lifecycleChange, contactInput, closed, fail, dubaiDay } = require('../utils/leadLifecycle');
 const { createHash, randomUUID } = require('node:crypto');
 const attachment = require('../utils/leadAttachment');
 const { persistLead } = require('../utils/persistLead');
+const { leadSearchConditions } = require('../utils/leadSearch');
+const { isOpen, canOwn, currentManager, setAccountManager, moveVouchers } = require('../utils/accountOwner');
 const relations = {
   assignedTo: { select: { id: true, name: true } },
   brand: { select: { id: true, name: true } },
@@ -97,7 +98,7 @@ async function validateAssignment(id, previousId, user, branchId, rules) {
   }
   if (!id) return;
   const target = await prisma.user.findUnique({ where: { id }, include: { allowedBranches: true } });
-  if (!target?.isActive || (target.role !== 'SUPER' && !allowedBranchIds(target).includes(branchId))) {
+  if (!canOwn(target, branchId)) {
     throw { statusCode: 400, message: 'Choose an active employee assigned to this branch' };
   }
 }
@@ -129,7 +130,8 @@ const calculateLeadScore = (lead, config = null) => {
   if (lead.country && lead.country.trim() !== '') score += Number(cfg.country || 0);
 
   // Lead Lifecycle Status
-  if (lead.status === 'QUALIFIED') score += Number(cfg.statusQualified || 0);
+  // A lead in follow-up is being worked on, so it keeps the Qualified points instead of dropping to zero.
+  if (['QUALIFIED', 'FOLLOW_UP'].includes(lead.status)) score += Number(cfg.statusQualified || 0);
   else if (lead.status === 'CONTACTED') score += Number(cfg.statusContacted || 0);
   else if (lead.status === 'NEW') score += Number(cfg.statusNew || 0);
 
@@ -168,18 +170,18 @@ const resolveBrandId = async (brandId, brandName) => {
 /**
  * Create a new lead
  */
-const createLead = async (data, user) => {
+const createLead = async (data, user, { quiet = false } = {}) => {
   const rules = await leadPermission(user, 'create');
   data = leadFields(data, true);
   const branchId = getBranchId(user, null, data.branchId || null);
   const createdByUserId = user.id;
   // Default assignment logic
-  const assignedToId = data.assignedToId || createdByUserId;
+  // Nothing sent: the signed-in user. null: deliberately left unassigned.
+  const chosen = data.assignedToId === '' ? undefined : data.assignedToId;
+  let assignedToId = chosen === undefined ? createdByUserId : chosen;
   if (user.role === 'AGENT' && assignedToId !== user.id) {
     throw { message: 'Agents may only create leads assigned to themselves', statusCode: 403 };
   }
-  await validateAssignment(assignedToId, user.id, user, branchId, rules);
-
   const { brandId, brandName, nextFollowUpDate, closureReason, expectedRevision, linkedCustomerId: rawCustomerId, parentLeadId: rawParentLeadId, ...restData } = data;
   const lifecycle = lifecycleChange({ status: null, revision: 0 }, { ...data, status: data.status || 'NEW' }, user.id, 'CAPTURE');
   // Nested creation starts counters at their defaults rather than using update operators.
@@ -189,12 +191,17 @@ const createLead = async (data, user) => {
     ? await resolveLinkContext({ linkedCustomerId: rawCustomerId, parentLeadId: rawParentLeadId, normalizedPhone: restData.normalizedPhone, branchId })
     : { linkedCustomerId: null, parentLeadId: null, normalizedPhone: restData.normalizedPhone, inheritedIndustry: null };
   restData.normalizedPhone = linkCtx.normalizedPhone;
+  // An existing customer's lead starts with its account manager. Choosing someone else moves the account to them;
+  // leaving it unassigned affects this lead only. Without a manager, the lead owner becomes the manager.
+  const manager = linkCtx.linkedCustomerId ? await currentManager(prisma, linkCtx.linkedCustomerId) : null;
+  if (manager && chosen === undefined) assignedToId = manager.id;
+  else await validateAssignment(assignedToId, manager ? manager.id : user.id, user, branchId, rules);
   if (linkCtx.linkedCustomerId) restData.linkedCustomerId = linkCtx.linkedCustomerId;
   if (linkCtx.parentLeadId) restData.parentLeadId = linkCtx.parentLeadId;
   if (!restData.industry && linkCtx.inheritedIndustry) restData.industry = linkCtx.inheritedIndustry;
   const score = await calculateLeadScoreAsync({ ...data, industry: restData.industry || data.industry });
 
-  const lead = await prisma.lead.create({
+  const insert = db => db.lead.create({
     data: {
       ...restData,
       ...lifecycle,
@@ -217,27 +224,63 @@ const createLead = async (data, user) => {
       ...(linkCtx.linkedCustomerId ? { linkedCustomer: { select: { id: true, name: true, company: true, status: true } } } : {}),
       ...(linkCtx.parentLeadId ? { parentLead: { select: { id: true, company: true, subject: true, status: true } } } : {})
     }
-  }).catch(duplicatePhone);
+  });
+  const lead = await (linkCtx.linkedCustomerId && assignedToId && assignedToId !== manager?.id
+    ? prisma.$transaction(async tx => {
+      const created = await insert(tx);
+      if (isOpen(created)) await setAccountManager(tx, { customerId: linkCtx.linkedCustomerId, userId: assignedToId, actorId: user.id, exceptLeadId: created.id });
+      return created;
+    })
+    : insert(prisma)).catch(duplicatePhone);
 
 
+  // Imports are quiet: no WhatsApp welcome message to every lead, and one summary notice per assignee.
+  if (quiet) return lead;
   // Emit Automation Event
   eventBus.emit(Triggers.LEAD_CREATED, lead);
+  if (assignedToId && assignedToId !== user.id) {
+    await notifyAssignee(lead, assignedToId);
+    await require('./flag.service').askToAccept(lead.id, assignedToId, user.id);
+  }
 
   return lead;
 };
 
+// Columns the leads list can be sorted by.
+const LEAD_SORTS = {
+  createdAt: dir => ({ createdAt: dir }),
+  company: dir => ({ company: dir }),
+  status: dir => ({ status: dir }),
+  score: dir => ({ score: dir }),
+  nextFollowUpDate: dir => ({ nextFollowUpDate: dir }),
+  brand: dir => ({ brand: { name: dir } }),
+  assignedTo: dir => ({ assignedTo: { name: dir } })
+};
+
+// MySQL puts empty dates first when sorting upwards; leads without a follow-up belong at the end instead.
+async function findByFollowUp(where, args, skip, take) {
+  const dated = { AND: [...where.AND, { nextFollowUpDate: { not: null } }] };
+  const undated = { AND: [...where.AND, { nextFollowUpDate: null }] };
+  const [first, datedTotal] = await Promise.all([prisma.lead.findMany({ ...args, where: dated, skip, take }), prisma.lead.count({ where: dated })]);
+  if (first.length === take) return first;
+  const rest = await prisma.lead.findMany({ ...args, where: undated, skip: Math.max(0, skip - datedTotal), take: take - first.length, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }] });
+  return [...first, ...rest];
+}
+
 /**
  * Get leads with filtering and visibility rules
  */
-const getLeads = async ({ status, assignedToId, search, branchId, brandId, brandIds, converted, due, page = 1, limit = 10 }, requestingUser, req = null) => {
+const getLeads = async ({ status, assignedToId, search, branchId, brandId, brandIds, converted, active, due, sort, dir, page = 1, limit = 10 }, requestingUser, req = null) => {
   const rules = await leadPermission(requestingUser, 'view');
   page = Number(page); limit = Number(limit);
   if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
     throw { statusCode: 400, message: 'Use a positive page and a limit between 1 and 100' };
   }
+  if (sort && !Object.hasOwn(LEAD_SORTS, sort)) throw { statusCode: 400, message: 'Unknown sort column' };
+  if (dir && !['asc', 'desc'].includes(dir)) throw { statusCode: 400, message: 'Sort direction must be asc or desc' };
   const skip = (page - 1) * limit;
   const filter = branchFilter(requestingUser, req);
-  
+
   const where = {
     AND: [filter]
   };
@@ -281,14 +324,17 @@ const getLeads = async ({ status, assignedToId, search, branchId, brandId, brand
 
   // Visibility Rules: Agents only see their own
   if (ownsOnly(requestingUser, rules)) {
-    where.AND.push({ assignedToId: requestingUser.id });
+    where.AND.push({ OR: [{ assignedToId: requestingUser.id }, { assignedToId: null }] }); // unassigned leads can be taken
   } else if (assignedToId) {
-    where.AND.push({ assignedToId });
+    where.AND.push({ assignedToId: assignedToId === 'unassigned' ? null : assignedToId });
   }
 
   if (status) {
     validateLeadTransition(null, status);
     where.AND.push({ status });
+  } else if (active === 'true' || active === true) {
+    // Active work only; choosing a status explicitly still shows Lost and Archived leads.
+    where.AND.push({ status: { notIn: ['LOST', 'ARCHIVED'] } });
   }
 
   // Converted leads leave the active list and Kanban queues; an explicit filter shows them.
@@ -306,46 +352,26 @@ const getLeads = async ({ status, assignedToId, search, branchId, brandId, brand
     where.AND.push({ nextFollowUpDate: due === 'overdue' ? { lt: today } : due === 'today' ? today : { gte: today, lte: week } });
   }
 
-  if (search) {
-    where.AND.push({
-      OR: [
-        { firstName: { contains: search } },
-        { lastName: { contains: search } },
-        { email: { contains: search } },
-        { phone: { contains: search } },
-        { company: { contains: search } },
-        { subject: { contains: search } }
-      ]
-    });
-  }
+  const searchConditions = leadSearchConditions(search);
+  if (searchConditions) where.AND.push({ OR: searchConditions });
 
+  const direction = dir || 'asc';
+  const args = {
+    orderBy: sort ? [LEAD_SORTS[sort](direction), { id: 'asc' }]
+      : due ? [{ nextFollowUpDate: 'asc' }, { id: 'asc' }] : { updatedAt: 'desc' },
+    include: {
+      assignedTo: { select: { id: true, name: true } },
+      branch: { select: { id: true, name: true, code: true, color: true } },
+      deal: { select: { id: true, title: true } },
+      brand: { select: { id: true, name: true } },
+      linkedCustomer: { select: { id: true, name: true, status: true } },
+      parentLead: { select: { id: true, company: true, subject: true } }
+    }
+  };
   const [leads, total] = await Promise.all([
-    prisma.lead.findMany({
-      where,
-      skip,
-      take: Number(limit),
-      orderBy: due ? [{ nextFollowUpDate: 'asc' }, { id: 'asc' }] : { updatedAt: 'desc' },
-      include: {
-        assignedTo: {
-          select: { id: true, name: true }
-        },
-        branch: {
-          select: { id: true, name: true, code: true, color: true }
-        },
-        deal: {
-          select: { id: true, title: true }
-        },
-        brand: {
-          select: { id: true, name: true }
-        },
-        linkedCustomer: {
-          select: { id: true, name: true, status: true }
-        },
-        parentLead: {
-          select: { id: true, company: true, subject: true }
-        }
-      }
-    }),
+    sort === 'nextFollowUpDate' && direction === 'asc'
+      ? findByFollowUp(where, args, skip, limit)
+      : prisma.lead.findMany({ where, skip, take: limit, ...args }),
     prisma.lead.count({ where })
   ]);
 
@@ -377,8 +403,8 @@ const getLeadById = async (id, requestingUser, action = 'view') => {
       assignedTo: { select: { id: true, name: true } },
       brand: { select: { id: true, name: true } },
       createdBy: { select: { id: true, name: true } },
-      customer: { select: { id: true, name: true, status: true } },
-      linkedCustomer: { select: { id: true, name: true, company: true, status: true } },
+      customer: { select: { id: true, name: true, status: true, accountManagerId: true } },
+      linkedCustomer: { select: { id: true, name: true, company: true, status: true, accountManagerId: true } },
       parentLead: { select: { id: true, company: true, subject: true, status: true } },
       statusHistory: { include: { actor: { select: { id: true, name: true } } }, orderBy: { createdAt: 'desc' } },
       followUps: { select: { id: true, channel: true, occurredAt: true, notes: true, createdAt: true, result: true, attachmentName: true, attachmentMime: true, attachmentSize: true, actor: { select: { id: true, name: true } } }, orderBy: { occurredAt: 'desc' } },
@@ -401,7 +427,8 @@ const getLeadById = async (id, requestingUser, action = 'view') => {
   // Visibility check
   assertBranchAccess(lead, requestingUser);
 
-  if (ownsOnly(requestingUser, rules) && lead.assignedToId !== requestingUser.id) {
+  if (ownsOnly(requestingUser, rules) && lead.assignedToId !== requestingUser.id && !(action === 'view' && lead.assignedToId === null)) {
+    if (lead.assignedToId === null) throw Object.assign(new Error('Take this lead before changing it'), { statusCode: 403 });
     throw Object.assign(new Error('Unauthorized access to this lead'), { statusCode: 403 });
   }
 
@@ -436,6 +463,8 @@ const getLeadById = async (id, requestingUser, action = 'view') => {
     historyId: result?.historyId || null, nextFollowUpDate: result?.lead?.nextFollowUpDate || null }));
   return lead;
 };
+
+const managerName = customer => (customer?.accountManager?.isActive ? customer.accountManager.name : null);
 
 /**
  * Search matching Customers and existing company Leads in the active branch when creating a New Lead.
@@ -499,6 +528,7 @@ const findAccountMatches = async ({ q, search, branchId } = {}, requestingUser, 
         country: true,
         status: true,
         branchId: true,
+        accountManager: { select: { name: true, isActive: true } },
         lead: { select: { firstName: true, lastName: true, phone: true, industry: true, city: true, country: true, brandId: true, brand: { select: { id: true, name: true } } } },
         linkedLeads: { where: { industry: { not: null } }, take: 1, orderBy: { updatedAt: 'desc' }, select: { industry: true } }
       }
@@ -531,6 +561,7 @@ const findAccountMatches = async ({ q, search, branchId } = {}, requestingUser, 
         brand: { select: { id: true, name: true } },
         status: true,
         linkedCustomerId: true,
+        linkedCustomer: { select: { accountManager: { select: { name: true, isActive: true } } } },
         parentLeadId: true,
         assignedTo: { select: { id: true, name: true } },
         createdAt: true
@@ -555,6 +586,7 @@ const findAccountMatches = async ({ q, search, branchId } = {}, requestingUser, 
       brandId: c.lead?.brandId || '',
       brandName: c.lead?.brand?.name || '',
       status: c.status,
+      accountManagerName: managerName(c),
       branchId: c.branchId
     })),
     leads: leads.map(l => ({
@@ -576,6 +608,7 @@ const findAccountMatches = async ({ q, search, branchId } = {}, requestingUser, 
       linkedCustomerId: l.linkedCustomerId || null,
       parentLeadId: l.parentLeadId || null,
       assignedToName: l.assignedTo?.name || null,
+      accountManagerName: managerName(l.linkedCustomer),
       createdAt: l.createdAt
     }))
   };
@@ -587,12 +620,23 @@ const findAccountMatches = async ({ q, search, branchId } = {}, requestingUser, 
 const updateLead = async (id, data, requestingUser) => {
   const lead = await getLeadById(id, requestingUser, 'edit');
   data = leadFields(data);
+  if (data.assignedToId === '') data.assignedToId = null;
   const lifecycle = lifecycleChange(lead, data, requestingUser.id);
   if (lifecycle.statusHistory) lifecycle.statusHistory.create.id = randomUUID();
   if (data.branchId && data.branchId !== lead.branchId) throw { statusCode: 400, message: 'A lead cannot be moved to another branch through ordinary editing' };
   delete data.branchId;
   if (data.status !== undefined) validateLeadTransition(lead.status, data.status);
   if (data.assignedToId !== undefined) await validateAssignment(data.assignedToId, lead.assignedToId, requestingUser, lead.branchId, await leadPermission(requestingUser, 'edit'));
+
+  const customerId = lead.linkedCustomerId || lead.customer?.id || null;
+  const openAfter = isOpen({ status: data.status || lead.status, convertedAt: lead.convertedAt });
+  // A reopened lead rejoins the customer's current account manager.
+  if (customerId && openAfter && closed(lead.status) && data.assignedToId === undefined) {
+    const manager = await currentManager(prisma, customerId);
+    if (manager) data.assignedToId = manager.id;
+  }
+  const accountManagerId = (lead.linkedCustomer || lead.customer)?.accountManagerId || null;
+  const ownerChanged = data.assignedToId !== undefined && (data.assignedToId || null) !== (lead.assignedToId || null);
 
   // Recalculate score if relevant fields change
   let score = lead.score;
@@ -626,7 +670,9 @@ const updateLead = async (id, data, requestingUser) => {
     updateData.normalizedPhone = linkCtx.normalizedPhone;
   }
 
-  return await prisma.$transaction(tx => persistLead(tx, lead, {
+  let moved = 0;
+  const saved = await prisma.$transaction(async tx => {
+    const updated = await persistLead(tx, lead, {
       ...updateData,
       ...lifecycle,
       revision: { increment: 1 },
@@ -636,8 +682,42 @@ const updateLead = async (id, data, requestingUser) => {
       assignedTo: { select: { id: true, name: true } },
       brand: { select: { id: true, name: true } },
       createdBy: { select: { id: true, name: true } }
-    })).catch(conflict);
+    });
+    // Same person looks after the customer, so the account and its other open leads move too.
+    // Unassigning one lead, or giving it back to the account manager, leaves the account as it is.
+    if (ownerChanged && data.assignedToId && data.assignedToId !== accountManagerId && customerId && openAfter) moved = await setAccountManager(tx, { customerId, userId: data.assignedToId, actorId: requestingUser.id, exceptLeadId: id });
+    // Before there is a customer, the lead's own deals and quotations follow its owner.
+    else if (ownerChanged && data.assignedToId && !customerId && openAfter) await moveVouchers(tx, { lead: { id }, from: lead.assignedToId, to: data.assignedToId });
+    return updated;
+  }).catch(conflict);
+  if (ownerChanged && data.assignedToId && data.assignedToId !== requestingUser.id) {
+    if (moved) await notifyAccountManager({ id: customerId, name: (lead.linkedCustomer || lead.customer)?.name || lead.company }, data.assignedToId, moved + 1);
+    else await notifyAssignee(lead, data.assignedToId);
+    if (openAfter) await require('./flag.service').askToAccept(id, data.assignedToId, requestingUser.id);
+  }
+  return saved;
 };
+
+// The reassignment is already saved, so a notification problem must not fail it.
+async function notifyAssignee(lead, userId, count = 1) {
+  try {
+    await require('./notification.service').createNotification(userId, {
+      title: count > 1 ? `${count} leads assigned to you` : 'Lead assigned to you',
+      message: count > 1 ? `Imported from a file, starting with ${lead.company}` : [lead.company, lead.subject].filter(Boolean).join(' · ') || 'Open the lead for details',
+      type: 'LEAD_ASSIGNED', referenceId: lead.id, referenceType: 'LEAD'
+    });
+  } catch (err) { console.error('[Leads] Could not notify the new assignee:', err.message); }
+}
+
+async function notifyAccountManager(customer, userId, leads) {
+  try {
+    await require('./notification.service').createNotification(userId, {
+      title: `You are now the account manager for ${customer.name}`,
+      message: leads ? `${leads} open ${leads === 1 ? 'lead' : 'leads'} moved to you` : 'Open the customer for details',
+      type: 'LEAD_ASSIGNED', referenceId: customer.id, referenceType: 'CUSTOMER'
+    });
+  } catch (err) { console.error('[Leads] Could not notify the new account manager:', err.message); }
+}
 
 /**
  * Delete lead
@@ -695,6 +775,8 @@ const completeFollowUp = async (id, input, user, file = null) => {
       }, select: { id: true, channel: true, occurredAt: true, notes: true, createdAt: true, attachmentName: true, attachmentMime: true, attachmentSize: true } });
       const result = JSON.parse(JSON.stringify({ lead: updated, contact, historyId }));
       await tx.leadfollowup.update({ where: { id: contact.id }, data: { result } });
+      // Contacting the customer is accepting the lead.
+      await tx.leadacceptance.updateMany({ where: { leadId: id, userId: user.id, status: 'PENDING' }, data: { status: 'ACCEPTED', answeredAt: new Date() } });
       return result;
     });
     await require('./incentiveStars.service').awardSafe({
@@ -756,6 +838,10 @@ const addNote = async (id, input, user) => {
 };
 
 module.exports = {
+  leadPermission,
+  validateAssignment,
+  notifyAccountManager,
+  notifyAssignee,
   createLead,
   getLeads,
   getLeadById,

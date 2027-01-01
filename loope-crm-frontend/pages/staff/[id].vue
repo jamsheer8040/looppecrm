@@ -183,7 +183,7 @@ const tabs = [
 ];
 
 const formatCurrency = (val) => {
-  return new Intl.NumberFormat('en-AE', { style: 'currency', currency: 'AED' }).format(val);
+  return useCurrencyStore().formatCurrency(val, user.value?.kpis?.currency);
 };
 
 onMounted(async () => {

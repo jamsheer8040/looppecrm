@@ -84,6 +84,12 @@ router.use('/product-brands', productBrandRoutes);
 router.use('/reports', reportRoutes);
 router.use('/convert', require('./conversion.routes'));
 router.use('/customers', customerRoutes);
+// Take an unassigned lead, customer, deal, quotation, order or AMC contract.
+router.post('/take/:type/:id', require('../middleware/auth.middleware').authenticate, async (req, res, next) => {
+  try { return require('../utils/response').success(res, await require('../services/take.service').take(req.params.type, req.params.id, req.user)); } catch (err) { next(err); }
+});
+router.use('/transfers', require('./transfer.routes'));
+router.use('/flags', require('./flag.routes'));
 router.use('/privileges', privilegeRoutes);
 router.use('/claude-access', require('./claudeAccess.routes'));
 router.use('/incentives', require('./incentive.routes'));

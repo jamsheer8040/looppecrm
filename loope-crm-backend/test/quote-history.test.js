@@ -17,7 +17,7 @@ test('Lead quote history keeps lead, branch and agent-responsibility restriction
   await service.getQuotes({ leadId: 'lead', page: 2, limit: 5 }, agent);
   assert.deepEqual(calls[0], { parent: 'lead', user: agent.id });
   // Agents see quotations on deals they own, that they created, or (without a deal) on leads/customers they own.
-  assert.deepEqual(calls[1].where, { branchId: 'home', leadId: 'lead', AND: [{ OR: [{ deal: { ownerId: agent.id } }, { createdById: agent.id }, { lead: { assignedToId: agent.id } }, { lead: { customer: { accountManagerId: agent.id } } }] }] });
+  assert.deepEqual(calls[1].where, { branchId: 'home', leadId: 'lead', AND: [{ OR: [{ assignedToId: null }, { assignedToId: agent.id }, { deal: { ownerId: agent.id } }, { createdById: agent.id }, { lead: { assignedToId: agent.id } }, { lead: { customer: { accountManagerId: agent.id } } }] }] });
   assert.equal(calls[1].skip, 5); assert.equal(calls[1].take, 5);
 });
 test('Lead quote history rejects denied quote permission or parent lead access before querying quotes', async () => {

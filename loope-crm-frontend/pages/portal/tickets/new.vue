@@ -10,9 +10,13 @@
       </div>
       <template v-if="type === 'AMC_CALL'">
         <UiSelect v-model="contractId" label="Contract" :options="activeContracts.map(c => ({ label: `${c.contractNumber} · ${c.title}`, value: c.id }))" />
-        <p v-if="contract" class="text-xs" :class="contract.usage.callsRemaining === 0 ? 'text-amber-700 font-semibold' : 'text-crm-muted'" data-portal-allowance>
-          {{ contract.usage.callsAllowed == null ? 'Unlimited calls on this contract.' : contract.usage.callsRemaining === 0 ? 'All calls included in this contract are used — this call will be charged.' : `${contract.usage.callsRemaining} of ${contract.usage.callsAllowed} calls remaining.` }}
-        </p>
+        <div v-if="contract" class="grid grid-cols-1 sm:grid-cols-2 gap-2" role="group" aria-label="How should we help?">
+          <button v-for="m in modes" :key="m.value" type="button" class="text-left rounded-lg border p-3" :aria-pressed="callMode === m.value" :class="callMode === m.value ? 'border-crm-accent bg-indigo-50/60 ring-2 ring-crm-accent/20' : 'border-crm-border'" :data-mode="m.value" @click="callMode = m.value">
+            <span class="text-sm font-semibold">{{ m.label }}</span><span class="block text-xs text-crm-muted">{{ m.hint }}</span>
+            <span class="block text-xs mt-1" :class="m.usedUp ? 'text-amber-700 font-semibold' : 'text-crm-text-secondary'">{{ m.text }}</span>
+          </button>
+        </div>
+        <p v-if="chosenMode?.usedUp" class="text-xs text-amber-700 font-semibold" data-portal-allowance>Everything included in your contract for this is used — this call will be charged.</p>
         <UiSelect v-if="assets.length" v-model="assetId" label="Equipment (optional)" placeholder="Not sure / general" :options="assets.map(a => ({ label: [a.description, a.serialNumber, a.location].filter(Boolean).join(' · '), value: a.id }))" />
       </template>
       <UiInput v-model="title" label="Subject" maxlength="200" placeholder="e.g. Camera 4 shows no picture" />
@@ -31,11 +35,22 @@
 
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue';
+import { allowanceRows } from '~/utils/contracts';
 definePageMeta({ layout: 'portal', middleware: 'portal' });
 const api = usePortalApi(); const route = useRoute();
 const kinds = [{ value: 'SUPPORT', label: 'Support / complaint', hint: 'A problem with something we supplied' }, { value: 'AMC_CALL', label: 'Maintenance call', hint: 'Under your maintenance contract' }];
 const urgency = [{ label: 'Low — when convenient', value: 'LOW' }, { label: 'Normal', value: 'MEDIUM' }, { label: 'Urgent — affects our work', value: 'HIGH' }, { label: 'Critical — system down', value: 'CRITICAL' }];
 const contracts = ref([]); const type = ref('SUPPORT'); const contractId = ref(''); const contract = ref(null); const assetId = ref('');
+const callMode = ref('REMOTE');
+const modes = computed(() => {
+  if (!contract.value) return [];
+  const rows = allowanceRows(contract.value.usage);
+  return [{ value: 'REMOTE', label: 'Remote help', hint: 'By phone or online' }, { value: 'ONSITE', label: 'Onsite visit', hint: 'An engineer comes to you' }].map(m => {
+    const r = rows.find(x => x.key === m.value) || rows[0];
+    return { ...m, usedUp: r.usedUp, text: r.limited ? r.text : 'Unlimited' };
+  });
+});
+const chosenMode = computed(() => modes.value.find(m => m.value === callMode.value));
 const title = ref(''); const description = ref(''); const priority = ref('MEDIUM'); const photos = ref([]);
 const busy = ref(false); const error = ref('');
 const activeContracts = computed(() => contracts.value.filter(c => ['ACTIVE', 'EXPIRING'].includes(c.status)));
@@ -50,7 +65,7 @@ function pick(e) { photos.value = [...(e.target.files || [])].slice(0, 5); }
 async function submit() {
   error.value = ''; busy.value = true;
   try {
-    const body = { type: type.value, title: title.value, description: description.value, priority: priority.value, ...(type.value === 'AMC_CALL' ? { contractId: contractId.value, ...(assetId.value ? { contractAssetId: assetId.value } : {}) } : {}) };
+    const body = { type: type.value, title: title.value, description: description.value, priority: priority.value, ...(type.value === 'AMC_CALL' ? { contractId: contractId.value, callMode: callMode.value, ...(assetId.value ? { contractAssetId: assetId.value } : {}) } : {}) };
     const t = await api.post('/tickets', body);
     for (const f of photos.value) { const fd = new FormData(); fd.append('photo', f); try { await api.post(`/tickets/${t.id}/photos`, fd); } catch { /* the request is saved; a photo may be skipped */ } }
     navigateTo(`/portal/tickets/${t.id}?new=1`);

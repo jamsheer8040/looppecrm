@@ -72,7 +72,9 @@ const MODULE_DEFINITIONS = [
           { key: 'convert_order', label: 'Convert to Sales Order' },
           { key: 'export', label: 'Export Quotations' }
         ]
-      }
+      },
+      { key: 'transfers', label: 'Transfer Requests',
+        actions: [{ key: 'request', label: 'Ask a Colleague to Take Over Own Records' }] }
     ]
   },
   {

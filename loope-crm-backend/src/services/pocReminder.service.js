@@ -8,7 +8,7 @@ async function processReminders(now = new Date()) {
   const tomorrow = dateKey(new Date(new Date(`${today}T00:00:00Z`).getTime() + 86400000));
   let cursor; let sent = 0;
   while (true) {
-    const items = await prisma.poc.findMany({ where: { status: { in: ['PLANNED', 'IN_PROGRESS'] }, plannedEndDate: { lte: new Date(`${tomorrow}T00:00:00Z`) } },
+    const items = await prisma.poc.findMany({ where: { assignedToId: { not: null }, status: { in: ['PLANNED', 'IN_PROGRESS'] }, plannedEndDate: { lte: new Date(`${tomorrow}T00:00:00Z`) } },
       orderBy: { id: 'asc' }, take: 100, ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}) });
     for (const item of items) {
       const kind = dateKey(item.plannedEndDate) > today ? 'DAY_BEFORE' : 'DUE';

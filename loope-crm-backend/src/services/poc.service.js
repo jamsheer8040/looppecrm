@@ -5,6 +5,7 @@ const { fail, dateKey, dubaiDay, scheduleDate } = require('../utils/leadLifecycl
 const { pocDates, completion, progress } = require('../utils/pocLifecycle');
 const { getUserPermissions } = require('./privilege.service');
 const leadService = require('./lead.service');
+const { notifyAssigned } = require('../utils/assignee');
 const person = { select: { id: true, name: true } };
 const relations = { lead: { select: { id: true, company: true, firstName: true, lastName: true, phone: true } },
   customer: { select: { id: true, name: true } }, vendor: { select: { id: true, name: true } }, assignedTo: person, createdBy: person };
@@ -42,6 +43,8 @@ async function source(type, id, user) {
 }
 async function assign(id, user, branchId, permissions) {
   if (id !== user.id && (!['SUPER', 'ADMIN', 'MANAGER'].includes(user.role) || !permissions.assign)) fail('POC assignment permission required', 403);
+  if (id === null) return; // unassigned
+  if (typeof id !== 'string' || !id) fail('Choose a person or Unassigned');
   const target = await prisma.user.findUnique({ where: { id }, include: { allowedBranches: true } });
   if (!target?.isActive || (target.role !== 'SUPER' && !allowedBranchIds(target).includes(branchId))) fail('Select an active employee assigned to this branch');
 }
@@ -71,7 +74,7 @@ async function create(input, user) {
   const branchId = getBranchId(user, null, input.branchId);
   if (context.branchId !== branchId) fail('Select a customer or lead in the active branch');
   if (!input.brandId || !await prisma.productbrand.findUnique({ where: { id: input.brandId } })) fail('Select a vendor from Brand Master');
-  const assignedToId = input.assignedToId || user.id;
+  const assignedToId = input.assignedToId === null ? null : input.assignedToId || user.id;
   await assign(assignedToId, user, branchId, permissions);
   return dto(await prisma.poc.create({ data: { title, description: input.description?.trim() || null, ...dates,
     branchId, leadId: context.lead.id, customerId: context.customerId, brandId: input.brandId, assignedToId, createdById: user.id,
@@ -144,6 +147,23 @@ async function update(id, input, user) {
   });
   return get(id, user);
 }
+async function reassign(id, input, user) {
+  const permissions = await rules(user, 'edit');
+  const item = await get(id, user, 'edit'); revision(item, input);
+  if (Object.keys(input).some(k => !['assignedToId', 'expectedRevision'].includes(k)) || input.assignedToId === undefined) fail('Invalid POC assignment');
+  if (item.status === 'COMPLETED') fail('Completed POCs cannot be reassigned', 409);
+  if (input.assignedToId === item.assignedToId) return item;
+  if (!['SUPER', 'ADMIN', 'MANAGER'].includes(user.role) || !permissions.assign) fail('POC assignment permission required', 403);
+  await assign(input.assignedToId, user, item.branchId, permissions);
+  const next = input.assignedToId ? await prisma.user.findUnique({ where: { id: input.assignedToId }, select: { name: true } }) : null;
+  await prisma.$transaction(async tx => {
+    const saved = await tx.poc.updateMany({ where: { id, revision: item.revision }, data: { assignedToId: input.assignedToId, revision: { increment: 1 } } });
+    if (saved.count !== 1) fail('This POC changed. Refresh it before saving.', 409);
+    await tx.pocevent.create({ data: { pocId: id, actorId: user.id, kind: 'UPDATED', message: `Assigned person changed from ${item.assignedTo?.name || 'Unassigned'} to ${next?.name || 'Unassigned'}` } });
+  });
+  await notifyAssigned(input.assignedToId, user, 'POC assigned to you', item.title, id, 'POC');
+  return get(id, user);
+}
 async function comment(id, input, user) {
   await get(id, user, 'edit');
   if (!input || Object.keys(input).some(k => !['message', 'requestKey'].includes(k))) fail('Invalid comment fields');
@@ -156,4 +176,4 @@ async function comment(id, input, user) {
   try { return await prisma.pocevent.create({ data: { pocId: id, actorId: user.id, kind: 'COMMENT', message, requestKey: input.requestKey } }); }
   catch (err) { if (err.code === 'P2002') { const saved = await prisma.pocevent.findUnique({ where }); if (saved) return replay(saved); } throw err; }
 }
-module.exports = { get, list, create, update, source, transition, comment, rules };
+module.exports = { get, list, create, update, reassign, source, transition, comment, rules };

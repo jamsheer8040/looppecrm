@@ -23,6 +23,7 @@
             <p v-if="c.renewedTo" class="text-xs text-crm-muted mt-1">Renewal: <NuxtLink :to="`/contracts/${c.renewedTo.id}`" class="underline">{{ c.renewedTo.contractNumber }}</NuxtLink> ({{ contractStatus(c.renewedTo.status).label.toLowerCase() }})</p>
           </div>
           <div class="flex flex-wrap gap-2">
+            <UiFlag type="contract" :id="c.id" :label="`${c.contractNumber} · ${c.customer.name}`" />
             <TicketsCreateButton v-if="c.status === 'ACTIVE'" type="AMC_CALL" field="contractId" :id="c.id" :label="`${c.contractNumber} · ${c.customer.name}`" text="Log AMC Call" />
             <UiButton v-if="c.can.activate" size="sm" data-activate @click="activate">Activate</UiButton>
             <UiButton v-if="c.can.renew" size="sm" variant="secondary" data-renew @click="renew">Renew</UiButton>
@@ -44,7 +45,7 @@
             </p>
             <p class="text-xs text-crm-muted">
               <template v-if="c.usage.remote.unit === 'UNLIMITED'">used · unlimited<span v-if="c.usage.remote.hoursUsed"> · {{ c.usage.remote.hoursUsed }}h logged</span></template>
-              <template v-else>{{ c.usage.remote.remaining }}{{ c.usage.remote.unit === 'HOURS' ? 'h' : '' }} remaining<span v-if="c.usage.remote.open"> · {{ c.usage.remote.open }} open</span></template>
+              <template v-else>{{ c.usage.remote.remaining }}{{ c.usage.remote.unit === 'HOURS' ? 'h' : '' }} remaining<span v-if="c.usage.remote.open"> · {{ c.usage.remote.open }} open</span><span v-if="c.usage.remote.unit === 'SHARED'" class="block">One limit for remote and onsite · {{ c.usage.remote.callsUsed }} remote</span></template>
             </p>
             <div v-if="c.usage.remote.percent != null" class="h-2 bg-crm-raised rounded-full mt-3 overflow-hidden">
               <div class="h-full bg-indigo-500" :style="{ width: `${c.usage.remote.percent}%` }" />
@@ -61,7 +62,7 @@
             </p>
             <p class="text-xs text-crm-muted">
               <template v-if="c.usage.onsite.unit === 'UNLIMITED'">used · unlimited<span v-if="c.usage.onsite.hoursUsed"> · {{ c.usage.onsite.hoursUsed }}h logged</span></template>
-              <template v-else>{{ c.usage.onsite.remaining }}{{ c.usage.onsite.unit === 'HOURS' ? 'h' : '' }} remaining<span v-if="c.usage.onsite.open"> · {{ c.usage.onsite.open }} open</span></template>
+              <template v-else>{{ c.usage.onsite.remaining }}{{ c.usage.onsite.unit === 'HOURS' ? 'h' : '' }} remaining<span v-if="c.usage.onsite.open"> · {{ c.usage.onsite.open }} open</span><span v-if="c.usage.onsite.unit === 'SHARED'" class="block">One limit for remote and onsite · {{ c.usage.onsite.callsUsed }} onsite</span></template>
             </p>
             <div v-if="c.usage.onsite.percent != null" class="h-2 bg-crm-raised rounded-full mt-3 overflow-hidden">
               <div class="h-full bg-emerald-500" :style="{ width: `${c.usage.onsite.percent}%` }" />
@@ -146,16 +147,13 @@
             </div>
             <p v-if="!c.engineers.length" class="text-sm text-crm-muted">No engineers yet.</p>
             <div v-if="c.can.edit" class="flex gap-2 mt-3">
-              <select v-model="addEngineerId" class="flex-1 border border-crm-border rounded-lg px-2 py-1.5 text-sm" @focus="loadEligible" data-add-engineer>
-                <option value="">Add engineer…</option>
-                <option v-for="u in eligible.filter(u => !c.engineers.some(e => e.user.id === u.id))" :key="u.id" :value="u.id">{{ u.name }}{{ u.role === 'EXTERNAL_ENGINEER' ? ` (${u.companyName || 'external'})` : '' }}</option>
-              </select>
+              <UiSelect v-model="addEngineerId" class="flex-1 min-w-0" aria-label="Add engineer" placeholder="Add engineer…" :options="eligible.filter(u => !c.engineers.some(e => e.user.id === u.id)).map(u => ({ value: u.id, label: `${u.name}${u.role === 'EXTERNAL_ENGINEER' ? ` (${u.companyName || 'external'})` : ''}` }))" data-add-engineer @open="loadEligible" />
               <UiButton size="sm" variant="secondary" :disabled="!addEngineerId" @click="addEngineer">Add</UiButton>
             </div>
           </UiCard>
           <UiCard title="People and site">
             <dl class="text-sm space-y-2">
-              <div><dt class="text-xs text-crm-muted">Account owner</dt><dd>{{ c.owner?.name }}</dd></div>
+              <div><dt class="text-xs text-crm-muted">Account owner</dt><dd class="flex items-center gap-2">{{ c.owner?.name || 'Unassigned' }}<UiTakeButton v-if="!c.owner && canTake" type="contract" :id="c.id" @taken="load" /></dd><UiTransfer type="contract" :id="c.id" :owner-id="c.owner?.id" class="mt-2" @changed="load" /></div>
               <div><dt class="text-xs text-crm-muted">Default engineer</dt><dd>{{ c.defaultEngineer?.name || 'None (auto-assign)' }}</dd></div>
               <div><dt class="text-xs text-crm-muted">Site</dt><dd class="whitespace-pre-line">{{ c.siteAddress || '—' }}</dd></div>
               <div><dt class="text-xs text-crm-muted">Site contact</dt><dd>{{ [c.siteContactName, c.siteContactPhone].filter(Boolean).join(' · ') || '—' }}</dd></div>
@@ -188,8 +186,8 @@ import { PRIORITIES, statusMeta, dateTime } from '~/utils/tickets';
 
 definePageMeta({ middleware: 'auth' });
 const api = useApi(); const route = useRoute(); const toast = useToast();
-const { formatCurrency } = useCurrencyStore();
-const c = ref(null); const loading = ref(true); const error = ref(''); const settings = ref(null);
+const currencyStore = useCurrencyStore(); const { canTake } = useAssignees();
+const c = ref(null); const formatCurrency = value => currencyStore.formatCurrency(value, currencyStore.codeFor(c.value?.branchId)); const loading = ref(true); const error = ref(''); const settings = ref(null);
 const busy = ref(false); const downloading = ref(''); const editingVisit = ref('');
 const showEdit = ref(false); const showCancel = ref(false); const cancelReason = ref('');
 const eligible = ref([]); const addEngineerId = ref('');

@@ -79,7 +79,7 @@
       </template>
 
       <template #cell-totalAmount="{ item }">
-        <span class="font-bold">{{ formatCurrency(item.totalAmount, item.deal?.currency) }}</span>
+        <UiVatAmount :amount="item.totalAmount" :quote="item" align="right" class="font-bold" />
       </template>
 
 
@@ -93,6 +93,10 @@
           <UiAvatar :name="item.createdBy?.name" size="xs" />
           <span class="text-sm font-medium">{{ item.createdBy?.name }}</span>
         </div>
+      </template>
+
+      <template #cell-assignedTo="{ item }">
+        <span class="text-sm" :class="item.assignedTo ? '' : 'text-crm-muted'">{{ item.assignedTo?.name || 'Unassigned' }}</span>
       </template>
     </UiTable>
 
@@ -147,7 +151,8 @@ const columns = [
 
   { key: 'status', label: 'Status' },
   { key: 'validUntil', label: 'Valid Until' },
-  { key: 'createdBy', label: 'Author' }
+  { key: 'createdBy', label: 'Author' },
+  { key: 'assignedTo', label: 'Assigned To' }
 ];
 
 const loadQuotes = async () => {

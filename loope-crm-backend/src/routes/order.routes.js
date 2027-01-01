@@ -85,4 +85,9 @@ router.patch(
   executionController.updateNotes
 );
 
+router.patch('/:id/assignee', authenticate, async (req, res, next) => {
+  try { return require('../utils/response').success(res, await require('../services/order.service').assignOrder(req.params.id, req.body?.assignedToId, req.user), 'Assigned person changed'); }
+  catch (err) { next(err.message === 'Order not found' ? { statusCode: 404, message: err.message } : err); }
+});
+
 module.exports = router;

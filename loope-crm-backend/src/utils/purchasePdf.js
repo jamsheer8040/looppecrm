@@ -3,7 +3,7 @@ const path = require('node:path');
 const defaultIssuer = require('../../assets/purchase-issuer.json');
 const DEFAULT_LOGO = path.resolve(__dirname, '../../assets/po-reference-logo.png');
 const date = value => new Date(value).toLocaleDateString('en-GB', { timeZone: 'Asia/Dubai' }).replaceAll('/', '-');
-const amount = value => Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const { decimalsOf } = require('./quoteCurrency');
 const ones = ['zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen'];
 const tens = ['', '', 'twenty','thirty','forty','fifty','sixty','seventy','eighty','ninety'];
 function words(n) {
@@ -12,13 +12,15 @@ function words(n) {
   if (n < 1000) return ones[Math.floor(n / 100)] + ' hundred' + (n % 100 ? ' ' + words(n % 100) : '');
   for (const [scale, name] of [[1e12, 'trillion'], [1e9, 'billion'], [1e6, 'million'], [1000, 'thousand']]) if (n >= scale) return words(Math.floor(n / scale)) + ' ' + name + (n % scale ? ' ' + words(n % scale) : '');
 }
-function amountInWords(value, currency) {
+function amountInWords(value, currency, decimals = 2) {
   const [whole, fraction = ''] = String(value).split('.');
-  const units = words(Number(whole)), minor = Number(fraction.padEnd(2, '0').slice(0, 2));
-  const result = currency === 'AED' ? `${units} dirhams${minor ? ' and ' + words(minor) + ' fils' : ''} only` : `${units} ${currency}${minor ? ' and ' + minor + '/100' : ''} only`;
+  const units = words(Number(whole)), minor = Number(fraction.padEnd(decimals, '0').slice(0, decimals));
+  const result = currency === 'AED' ? `${units} dirhams${minor ? ' and ' + words(minor) + ' fils' : ''} only` : `${units} ${currency}${minor ? ' and ' + minor + '/' + 10 ** decimals : ''} only`;
   return result[0].toUpperCase() + result.slice(1);
 }
 module.exports = function purchasePdf(order, branch, { issuer = defaultIssuer, logo = DEFAULT_LOGO } = {}) {
+  const decimals = decimalsOf(order.currency);
+  const amount = value => Number(value).toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ size: 'A4', margins: { top: 145, bottom: 105, left: 40, right: 40 }, bufferPages: true, info: { Title: `Purchase Order ${order.number}`, Author: issuer.name } });
     const chunks = []; doc.on('data', chunk => chunks.push(chunk)); doc.on('error', reject); doc.on('end', () => resolve(Buffer.concat(chunks)));
@@ -48,10 +50,10 @@ module.exports = function purchasePdf(order, branch, { issuer = defaultIssuer, l
       doc.fontSize(8.5); const height = Math.max(43, doc.heightOfString(item.name, { width: 198 }) + 20);
       if (doc.y + height > bottom) { newPage(); header(); }
       const y = doc.y;
-      [index + 1, item.name, item.quantity, amount(item.unitCost), amount(item.taxRate), amount(item.taxTotal), amount(item.total)].forEach((value, i) => text(value, columns[i].x + 5, y, columns[i].width - 10, i === 1 ? 8.5 : 8, ink, i >= 2 ? 'right' : 'left'));
+      [index + 1, item.name, item.quantity, amount(item.unitCost), Number(item.taxRate).toFixed(2), amount(item.taxTotal), amount(item.total)].forEach((value, i) => text(value, columns[i].x + 5, y, columns[i].width - 10, i === 1 ? 8.5 : 8, ink, i >= 2 ? 'right' : 'left'));
       doc.moveTo(40, y + height - 9).lineTo(right, y + height - 9).strokeColor('#d9dfe3').stroke(); doc.y = y + height;
     });
-    const inWords = amountInWords(order.total, order.currency);
+    const inWords = amountInWords(order.total, order.currency, decimals);
     doc.fontSize(9); const summaryHeight = Math.max(94, doc.heightOfString(inWords, { width: 260 }) + 30);
     if (doc.y + summaryHeight > bottom) newPage();
     const summaryY = doc.y + 12;

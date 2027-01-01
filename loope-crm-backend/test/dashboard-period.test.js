@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const loadModule = require('./helpers/load-module');
+const withMoney = require('./helpers/with-money');
 
 test('resolvePeriodWindow calculates Dubai-aligned monthly, quarterly, yearly, and all-time bounds', () => {
   const { resolvePeriodWindow } = require('../src/services/dashboard.service');
@@ -39,13 +40,11 @@ test('getSummary passes period createdAt range to leads, deals, orders, pipeline
   const db = {
     lead: { groupBy: async args => { captured.lead = args.where; return []; } },
     deal: {
-      aggregate: async args => { captured.dealAggr = args.where; return { _count: { id: 0 }, _sum: { value: 0 } }; },
-      groupBy: async args => { captured.dealStatus = args.where; return []; },
+      groupBy: async args => { captured[args.by[0] === 'branchId' ? 'dealAggr' : 'dealStatus'] = args.where; return []; },
       findMany: async args => { captured.dealWeighted = args.where; return []; }
     },
     salesorder: {
-      aggregate: async args => { captured.orderAggr = args.where; return { _count: { id: 0 }, _sum: { totalAmount: 0 } }; },
-      groupBy: async () => [],
+      groupBy: async args => { if (args.by[0] === 'branchId') captured.orderAggr = args.where; return []; },
       findMany: async () => []
     },
     orderitem: { findMany: async () => [] },
@@ -54,7 +53,7 @@ test('getSummary passes period createdAt range to leads, deals, orders, pipeline
     pipelinestage: { findMany: async args => { captured.pipelineDealWhere = args.include.deal.where; return []; } }
   };
   const service = loadModule('src/services/dashboard.service.js', {
-    '@prisma/client': { PrismaClient: class { constructor() { return db; } } }
+    '@prisma/client': { PrismaClient: class { constructor() { return withMoney(db); } } }
   });
 
   const user = { id: 'u1', role: 'ADMIN', branchId: 'branch_default' };

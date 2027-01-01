@@ -15,7 +15,7 @@
         </div>
         <p class="text-xs text-crm-muted mt-2">{{ formatDate(quote.createdAt) }}</p>
         <p class="text-xs text-crm-text-secondary mt-2 break-words">{{ quote.deal?.title }}</p>
-        <p class="text-sm font-semibold text-crm-text mt-2">{{ formatAmount(quote) }}</p>
+        <UiVatAmount :amount="quote.totalAmount" :quote="quote" class="text-sm font-semibold text-crm-text mt-2" />
       </NuxtLink>
     </div>
     <UiButton v-if="!error && quotes.length < total" variant="ghost" size="sm" class="mt-4" :loading="loading" @click="load(true)">Show more quotes</UiButton>
@@ -44,8 +44,4 @@ async function load(append = false) {
 watch(() => [props.leadId, props.revision, canView.value], () => load(false), { immediate: true });
 onBeforeUnmount(() => { request++; });
 const formatDate = value => new Date(value).toLocaleString('en-GB', { timeZone: 'Asia/Dubai', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-const currencyStore = useCurrencyStore();
-function formatAmount(quote) {
-  return currencyStore.formatCurrency(quote.totalAmount, null, 2);
-}
 </script>

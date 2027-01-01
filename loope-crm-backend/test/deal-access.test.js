@@ -1,12 +1,14 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const loadModule = require('./helpers/load-module');
+const withMoney = require('./helpers/with-money');
 
 function fixture({ leadBranch = 'home', stageBranch = leadBranch, assignedToId = 'u', dealBranch = 'home' } = {}) {
   const writes = [];
   const lead = { id: 'lead', branchId: leadBranch, assignedToId };
   const stage = { id: 'stage', name: 'Discovery', branchId: stageBranch, probability: 10 };
   const db = {
+    customer: { findUnique: async () => null }, user: { findUnique: async () => null }, $transaction: async fn => fn(db),
     lead: { findUnique: async () => lead },
     pipelinestage: { findUnique: async () => stage, findFirst: async () => stage },
     deal: {
@@ -16,7 +18,7 @@ function fixture({ leadBranch = 'home', stageBranch = leadBranch, assignedToId =
     },
   };
   const service = loadModule('src/services/deal.service.js', {
-    '@prisma/client': { PrismaClient: class { constructor() { return db; } } },
+    '@prisma/client': { PrismaClient: class { constructor() { return withMoney(db); } } },
     '../socket': { getIo: () => ({ emit() {} }) },
     '../utils/eventBus': { emit() {} },
   });

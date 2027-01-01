@@ -13,7 +13,7 @@
         <p v-if="sourceType || poc?.sourceType" class="text-xs text-crm-muted mt-1">From {{ context?.sourceLabel || poc?.sourceLabel }} · {{ sourceType || poc?.sourceType }}</p>
       </div>
       <UiSelect v-if="!poc" v-model="form.brandId" label="Vendor (Brand Master)" placeholder="Select vendor" :options="brands" :disabled="saving || loading" />
-      <UiSelect v-if="!poc && auth.hasPermission('pocs', 'assign') && ['SUPER', 'ADMIN', 'MANAGER'].includes(auth.user?.role)" v-model="form.assignedToId" label="Assigned To" :options="users" :disabled="saving || loading" />
+      <UiSelect v-if="!poc && auth.hasPermission('pocs', 'assign') && ['SUPER', 'ADMIN', 'MANAGER'].includes(auth.user?.role)" v-model="form.assignedToId" label="Assigned To" :options="assignees.options.value" :disabled="saving || loading" />
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <UiInput v-model="form.plannedStartDate" label="Expected Start Date (Dubai)" type="date" :min="dubaiToday()" :disabled="saving || !!poc?.startedAt" />
         <UiInput v-model="form.plannedEndDate" label="Planned End Date (Dubai)" type="date" :min="form.plannedStartDate > dubaiToday() ? form.plannedStartDate : dubaiToday()" :disabled="saving" />
@@ -32,7 +32,7 @@ const emit = defineEmits(['update:modelValue', 'saved']);
 const api = useApi(); const auth = useAuthStore();
 const form = reactive({ title: '', description: '', brandId: '', assignedToId: '', plannedStartDate: '', plannedEndDate: '' });
 const selectionType = ref('LEAD'); const selectionId = ref(''); const search = ref(''); const people = ref([]); const context = ref(null);
-const brands = ref([]); const users = ref([]); const loading = ref(false); const saving = ref(false); const error = ref(''); const loadFailed = ref(false);
+const brands = ref([]); const assignees = useAssignees(); const loading = ref(false); const saving = ref(false); const error = ref(''); const loadFailed = ref(false);
 const selectionTypes = computed(() => [{ label: 'Lead / Prospect', value: 'LEAD', module: 'leads' }, { label: 'Existing Customer', value: 'CUSTOMER', module: 'customers' }].filter(option => auth.hasPermission(option.module, 'view')));
 let searchTimer; let peopleRequest = 0;
 onBeforeUnmount(() => { clearTimeout(searchTimer); peopleRequest++; });
@@ -54,7 +54,7 @@ watch(() => props.modelValue, async open => {
     if (!props.poc) {
       brands.value = (await api.get('/product-brands')).map(item => ({ label: item.name, value: item.id }));
       if (auth.hasPermission('pocs', 'assign') && ['SUPER', 'ADMIN', 'MANAGER'].includes(auth.user?.role)) {
-        const result = await api.get('/users'); users.value = (result.data || result).map(user => ({ label: user.name, value: user.id }));
+        await assignees.load();
       }
       if (props.sourceType) {
         context.value = await api.get('/pocs/source', { type: props.sourceType, id: props.sourceId });
@@ -74,7 +74,7 @@ async function save() {
     const payload = { title: form.title, description: form.description, plannedStartDate: form.plannedStartDate, plannedEndDate: form.plannedEndDate };
     let result;
     if (props.poc) result = await api.put(`/pocs/${props.poc.id}`, { ...payload, expectedRevision: props.poc.revision });
-    else result = await api.post('/pocs', { ...payload, brandId: form.brandId, assignedToId: form.assignedToId,
+    else result = await api.post('/pocs', { ...payload, brandId: form.brandId, assignedToId: assigneeValue(form.assignedToId),
       ...(props.sourceType ? { sourceType: props.sourceType, sourceId: props.sourceId } : selectionType.value === 'CUSTOMER' ? { customerId: selectionId.value } : { leadId: selectionId.value }) });
     emit('saved', result); emit('update:modelValue', false);
   } catch (err) { error.value = err.data?.message || 'Could not save POC'; }

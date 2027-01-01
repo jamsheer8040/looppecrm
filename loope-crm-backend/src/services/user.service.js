@@ -3,6 +3,7 @@ const bcrypt = require('bcryptjs');
 const prisma = new PrismaClient();
 const { disconnectUser } = require('../socket');
 const { allowedBranchIds, branchFilter } = require('../utils/branchScope');
+const { loadMoney } = require('../utils/branchCurrency');
 const { assertUserRead, canReadPrivateProfile, assertUserManagement, assertRoleAssignment, assertBranchAssignments, roles } = require('../utils/userAccess');
 const { validateUserFields, selfFields } = require('../utils/userFields');
 const { normalizePermissions } = require('../utils/permissionMap');
@@ -159,13 +160,14 @@ const getUserComprehensive = async (id, actor) => {
   const user = await getUserById(id, actor);
   if (actor.id !== id && !['SUPER', 'ADMIN', 'MANAGER'].includes(actor.role)) return user;
   const scope = actor.role === 'SUPER' ? {} : { branchId: { in: allowedBranchIds(actor) } };
+  const view = (await loadMoney(prisma)).view(user.branchId); // in the currency of the person's own branch
   const [leads, deals, wonDeals, quotes] = await Promise.all([
     prisma.lead.count({ where: { assignedToId: id, ...scope } }),
     prisma.deal.count({ where: { ownerId: id, ...scope } }),
-    prisma.deal.findMany({ where: { ownerId: id, status: 'WON', ...scope }, select: { value: true, id: true } }),
+    prisma.deal.findMany({ where: { ownerId: id, status: 'WON', ...scope }, select: { value: true, id: true, branchId: true } }),
     prisma.quote.count({ where: { createdById: id, ...scope } }),
   ]);
-  return { ...user, kpis: { leads, deals, quotes, salesOrders: wonDeals.length, invoices: 0, pocs: 0, totalSalesValue: wonDeals.reduce((sum, deal) => sum + Number(deal.value || 0), 0) } };
+  return { ...user, kpis: { leads, deals, quotes, salesOrders: wonDeals.length, invoices: 0, pocs: 0, totalSalesValue: view.sum(wonDeals, deal => deal.value), currency: view.code } };
 };
 
 module.exports = { getAllUsers, getUserById, updateUser, softDeleteUser, getUserComprehensive, assertCanUpdateAvatar };

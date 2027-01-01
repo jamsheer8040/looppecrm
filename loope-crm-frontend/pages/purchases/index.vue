@@ -15,7 +15,7 @@
           <td class="px-4 py-4 whitespace-nowrap">{{ date(item.expectedDate) }}</td>
           <td class="px-4 py-4"><span class="text-xs rounded-full px-2 py-1 whitespace-nowrap" :class="statusClass(item.status)">{{ label(item.status) }}</span></td>
           <td class="px-4 py-4 whitespace-nowrap"><p>{{ received(item) }} / {{ ordered(item) }}</p><p class="text-xs text-crm-muted mt-1">{{ ordered(item) - received(item) }} outstanding · {{ item.items.length }} lines</p></td>
-          <td class="px-4 py-4 text-right whitespace-nowrap"><p class="font-semibold">{{ item.currency }} {{ Number(item.total).toFixed(2) }}</p><p class="text-xs text-crm-muted mt-1">Tax {{ Number(item.taxTotal).toFixed(2) }}</p></td>
+          <td class="px-4 py-4 text-right whitespace-nowrap"><p class="font-semibold">{{ useCurrencyStore().formatIn(item.currency, item.total) }}</p><p class="text-xs text-crm-muted mt-1">Tax {{ useCurrencyStore().formatIn(item.currency, item.taxTotal) }}</p></td>
           <td class="sticky right-0 bg-white border-l border-crm-border px-4 py-4"><div class="flex justify-end gap-2"><UiButton v-if="auth.hasPermission('purchases', 'edit')" size="sm" variant="secondary" :disabled="item.status !== 'DRAFT' || opening === item.id" :title="item.status !== 'DRAFT' ? 'Only drafts can be edited' : 'Edit purchase order'" @click="edit(item)"><Pencil class="w-4 h-4"/><span>Edit</span></UiButton><UiButton size="sm" variant="secondary" :loading="downloading === item.id" :disabled="!!downloading" @click="download(item)"><Download class="w-4 h-4"/><span>PDF</span></UiButton><UiButton size="sm" variant="secondary" @click="emailId = item.id"><Mail class="w-4 h-4"/><span>Email</span></UiButton></div></td>
         </tr></tbody></table></div>
     </div>

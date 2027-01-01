@@ -105,7 +105,7 @@
                   </td>
                   <td class="px-3 py-2.5 font-medium text-crm-text">{{ q.supplierName }}</td>
                   <td class="px-3 py-2.5 text-right whitespace-nowrap font-black text-crm-text tabular-nums">
-                    {{ q.currency }} {{ formatMoney(q.unitCost) }}
+                    {{ formatMoney(q.unitCost, q.currency) }}
                   </td>
                   <td class="px-3 py-2.5">
                     <NuxtLink v-if="q.quoteId" :to="`/quotes/${q.quoteId}`" target="_blank" class="font-bold text-crm-accent hover:underline">
@@ -173,7 +173,7 @@
                   <td class="px-3 py-2.5 font-medium text-crm-text">{{ po.supplierName }}</td>
                   <td class="px-3 py-2.5 text-center tabular-nums">{{ po.quantity }}</td>
                   <td class="px-3 py-2.5 text-right whitespace-nowrap font-black text-crm-text tabular-nums">
-                    {{ po.currency }} {{ formatMoney(po.unitCost) }}
+                    {{ formatMoney(po.unitCost, po.currency) }}
                   </td>
                   <td class="px-3 py-2.5 text-right whitespace-nowrap">
                     <button
@@ -255,5 +255,5 @@ function applyPrice(cost) {
 }
 
 const formatDate = v => v ? new Date(v).toLocaleDateString('en-GB', { timeZone: 'Asia/Dubai', day: '2-digit', month: 'short', year: 'numeric' }) : '—';
-const formatMoney = v => Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const formatMoney = (v, code) => useCurrencyStore().formatIn(code || 'AED', v);
 </script>

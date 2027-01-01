@@ -1,7 +1,10 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { branchFilter, getBranchId, assertBranchAccess } = require('../utils/branchScope');
+const { loadMoney } = require('../utils/branchCurrency');
+const { roundTo } = require('../utils/quoteDiscount');
 const { normalizeLeadPhone } = require('../utils/leadPhone');
+const { setAccountManager } = require('../utils/accountOwner');
 
 /**
  * Create a new Customer (automatically creates corresponding lead)
@@ -14,7 +17,15 @@ const createCustomer = async (data, requestingUser) => {
   // until the customer/lead relationship is decoupled in the integration step.
   const normalizedPhone = normalizeLeadPhone(phone);
 
-  return await prisma.$transaction(async (tx) => {
+  // The signed-in user looks after the new customer, unless someone else (or nobody: null) is chosen.
+  const branchId = getBranchId(requestingUser, null, data.branchId);
+  const managerId = data.accountManagerId === undefined || data.accountManagerId === '' ? requestingUser.id : data.accountManagerId;
+  if (managerId !== requestingUser.id) {
+    const leadService = require('./lead.service');
+    await leadService.validateAssignment(managerId, requestingUser.id, requestingUser, branchId, await leadService.leadPermission(requestingUser, 'edit'));
+  }
+
+  const created = await prisma.$transaction(async (tx) => {
     // Resolve brand if provided
     let resolvedBrandId = brandId || null;
     if (!resolvedBrandId && brandName && typeof brandName === 'string' && brandName.trim() !== '') {
@@ -44,8 +55,8 @@ const createCustomer = async (data, requestingUser) => {
         status: 'QUALIFIED',
         statusHistory: { create: { toStatus: 'QUALIFIED', actorId: requestingUser.id, source: 'CUSTOMER' } },
         score: 70,
-        assignedToId: requestingUser.id,
-        branchId: getBranchId(requestingUser, null, data.branchId)
+        assignedToId: managerId,
+        branchId
       }
     });
 
@@ -58,6 +69,7 @@ const createCustomer = async (data, requestingUser) => {
         phone: phone || null,
         company: company || null,
         country: country || null,
+        accountManagerId: lead.assignedToId,
         branchId: lead.branchId
       },
       include: {
@@ -73,6 +85,8 @@ const createCustomer = async (data, requestingUser) => {
     }
     throw err;
   });
+  if (managerId && managerId !== requestingUser.id) await require('./lead.service').notifyAccountManager(created, managerId, 0);
+  return created;
 };
 
 
@@ -95,6 +109,7 @@ const getCustomers = async (params, requestingUser, req = null) => {
     where.AND.push({
       OR: [
         { accountManagerId: requestingUser.id },
+        { accountManagerId: null }, // can be taken
         { lead: { OR: [{ assignedToId: requestingUser.id }, { deal: { some: { ownerId: requestingUser.id } } }] } },
         { linkedLeads: { some: { OR: [{ assignedToId: requestingUser.id }, { deal: { some: { ownerId: requestingUser.id } } }] } } }
       ]
@@ -150,7 +165,7 @@ const getCustomerById = async (id, requestingUser) => {
     where: { id },
     include: {
       lead: { select: { id: true, assignedToId: true, score: true, status: true, firstName: true, lastName: true, phone: true, industry: true, city: true, country: true, brandId: true, brand: { select: { id: true, name: true } } } },
-      accountManager: { select: { id: true, name: true, email: true, role: true } },
+      accountManager: { select: { id: true, name: true, email: true, role: true, isActive: true } },
       customerdocument: { orderBy: { createdAt: 'desc' } },
       salesorder: {
         orderBy: { createdAt: 'desc' },
@@ -177,7 +192,7 @@ const getCustomerById = async (id, requestingUser) => {
         }]
       }
     });
-    if (!hasAccess && customer.accountManagerId !== requestingUser.id) {
+    if (!hasAccess && customer.accountManagerId !== null && customer.accountManagerId !== requestingUser.id) {
       throw new Error('Unauthorized access to this customer');
     }
   }
@@ -246,24 +261,37 @@ const updateCustomer = async (id, data, requestingUser) => {
 
   assertBranchAccess(customer, requestingUser);
 
-  const updatedCustomer = await prisma.customer.update({
-    where: { id },
-    data: {
-      name: data.name !== undefined ? data.name : customer.name,
-      email: data.email !== undefined ? data.email : customer.email,
-      phone: data.phone !== undefined ? data.phone : customer.phone,
-      company: data.company !== undefined ? data.company : customer.company,
-      country: data.country !== undefined ? data.country : customer.country,
-      status: data.status !== undefined ? data.status : customer.status,
-      shippingAddress: data.shippingAddress !== undefined ? data.shippingAddress : customer.shippingAddress,
-      paymentTerms: data.paymentTerms !== undefined ? data.paymentTerms : customer.paymentTerms,
-      creditLimit: data.creditLimit !== undefined ? data.creditLimit : customer.creditLimit,
-      accountManagerId: data.accountManagerId !== undefined ? data.accountManagerId : customer.accountManagerId
-    },
-    include: {
-      accountManager: { select: { id: true, name: true, email: true } }
-    }
-  });
+  // The account manager also owns the customer's open leads, so changing it needs the lead assign permission.
+  const managerId = data.accountManagerId === undefined ? customer.accountManagerId : data.accountManagerId || null;
+  const managerChanged = managerId !== customer.accountManagerId;
+  const leadService = managerChanged ? require('./lead.service') : null;
+  if (managerChanged) {
+    await leadService.validateAssignment(managerId, customer.accountManagerId, requestingUser, customer.branchId, await leadService.leadPermission(requestingUser, 'edit'));
+  }
+
+  let moved = 0;
+  const save = async db => {
+    if (managerChanged) moved = await setAccountManager(db, { customerId: id, userId: managerId, actorId: requestingUser.id });
+    return db.customer.update({
+      where: { id },
+      data: {
+        name: data.name !== undefined ? data.name : customer.name,
+        email: data.email !== undefined ? data.email : customer.email,
+        phone: data.phone !== undefined ? data.phone : customer.phone,
+        company: data.company !== undefined ? data.company : customer.company,
+        country: data.country !== undefined ? data.country : customer.country,
+        status: data.status !== undefined ? data.status : customer.status,
+        shippingAddress: data.shippingAddress !== undefined ? data.shippingAddress : customer.shippingAddress,
+        paymentTerms: data.paymentTerms !== undefined ? data.paymentTerms : customer.paymentTerms,
+        creditLimit: data.creditLimit !== undefined ? data.creditLimit : customer.creditLimit
+      },
+      include: {
+        accountManager: { select: { id: true, name: true, email: true } }
+      }
+    });
+  };
+  const updatedCustomer = managerChanged ? await prisma.$transaction(save) : await save(prisma);
+  if (managerChanged && managerId && managerId !== requestingUser.id) await leadService.notifyAccountManager(updatedCustomer, managerId, moved);
 
   if (data.industry !== undefined && customer.leadId) {
     await prisma.lead.update({
@@ -323,12 +351,21 @@ const getCustomerStatement = async (id, params, requestingUser) => {
     orderBy: { createdAt: 'asc' }
   });
 
+  // Orders are stored before VAT; the customer owes the amount with VAT, as on the quotation.
+  const { vatRate } = await require('./companyProfile.service').getProfile();
+  const money = await loadMoney(prisma);
+  const round = v => roundTo(v, money.decimalsFor(customer.branchId));
+
   let totalInvoiced = 0;
   let totalPaid = 0;
 
   const transactions = orders.map(order => {
-    const amount = Number(order.totalAmount) || 0;
-    totalInvoiced += amount;
+    const net = Number(order.totalAmount) || 0;
+    const vat = round(net * vatRate / 100);
+    const amount = round(net + vat);
+    // A cancelled order stays listed, but nothing is owed for it.
+    const isCancelled = order.status === 'CANCELLED';
+    if (!isCancelled) totalInvoiced += amount;
 
     // Simulate paid/unpaid status logic: COMPLETED/DELIVERED orders are paid
     const isPaid = ['COMPLETED', 'DELIVERED'].includes(order.status);
@@ -340,20 +377,26 @@ const getCustomerStatement = async (id, params, requestingUser) => {
       date: order.createdAt,
       type: 'INVOICE',
       docNumber: order.orderNumber,
+      net,
+      vat,
       amount,
       paidAmount,
-      balance: amount - paidAmount,
-      status: isPaid ? 'PAID' : (order.status === 'CANCELLED' ? 'CANCELLED' : 'UNPAID')
+      balance: isCancelled ? 0 : round(amount - paidAmount),
+      status: isPaid ? 'PAID' : (isCancelled ? 'CANCELLED' : 'UNPAID')
     };
   });
 
-  const outstandingBalance = totalInvoiced - totalPaid;
+  totalInvoiced = round(totalInvoiced);
+  totalPaid = round(totalPaid);
+  const outstandingBalance = round(totalInvoiced - totalPaid);
 
   return {
     customerName: customer.name,
     customerEmail: customer.email,
     company: customer.company,
     period: { start, end, month: month || 'All Time' },
+    vatRate,
+    currency: money.codeFor(customer.branchId),
     summary: {
       totalInvoiced,
       totalPaid,

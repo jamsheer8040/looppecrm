@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const loadModule = require('./helpers/load-module');
+const withMoney = require('./helpers/with-money');
 
 function fixture({ branchId = 'home', assignedToId = 'u', stageBranch = branchId, discovery = true } = {}) {
   const writes = [];
@@ -8,6 +9,7 @@ function fixture({ branchId = 'home', assignedToId = 'u', stageBranch = branchId
   const lead = { id: 'lead', branchId, assignedToId, company: 'Example', status: 'NEW', revision: 0 };
   const stage = { id: 'stage', branchId: stageBranch };
   const tx = {
+    customer: { findUnique: async () => null }, user: { findUnique: async () => null },
     lead: { findUnique: async () => lead, updateMany: async args => { writes.push(['lead', args]); return { count: 1 }; } },
     leadstatushistory: { create: async args => { writes.push(['history', args]); } },
     deal: { findFirst: async () => null, create: async args => { writes.push(['deal', args]); return { id: 'deal', ...args.data }; } },
@@ -18,7 +20,7 @@ function fixture({ branchId = 'home', assignedToId = 'u', stageBranch = branchId
     activity: { create: async args => { writes.push(['activity', args]); } },
   };
   const service = loadModule('src/services/conversion.service.js', {
-    '@prisma/client': { PrismaClient: class { $transaction = callback => callback(tx); } },
+    '@prisma/client': { PrismaClient: class { $transaction = callback => callback(withMoney(tx)); } },
     './lead.service': { calculateLeadScoreAsync: async () => 70 },
   });
   return { service, writes, searches };

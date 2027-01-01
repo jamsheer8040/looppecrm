@@ -19,7 +19,8 @@
         </div>
       </div>
 
-      <div class="flex items-center gap-3">
+      <div class="flex flex-wrap items-center gap-3">
+        <UiFlag type="order" size="md" :id="ordersStore.currentOrder.id" :label="ordersStore.currentOrder.orderNumber" />
         <NuxtLink v-if="authStore.hasPermission('purchases', 'create')" :to="{ path: '/purchases/new', query: { salesOrderId: ordersStore.currentOrder.id } }"><UiButton variant="secondary">Create Purchase Order</UiButton></NuxtLink>
         <PocsCreateButton source-type="SALES_ORDER" :source-id="ordersStore.currentOrder.id" />
         <TicketsCreateButton type="SUPPORT" field="customerId" :id="ordersStore.currentOrder.customerId" :label="ordersStore.currentOrder.customer?.name" text="Support Ticket" />
@@ -72,13 +73,20 @@
 
       <UiCard title="Order Summary" class="h-full">
         <div class="space-y-4">
-           <div v-if="authStore.canViewFinancials" class="flex items-center justify-between">
-              <span class="text-xs text-crm-muted">Total Amount</span>
-              <span class="text-lg font-black text-crm-accent">{{ formatCurrency(ordersStore.currentOrder.totalAmount) }}</span>
+           <div v-if="authStore.canViewFinancials" class="space-y-2" data-order-totals>
+              <div class="flex items-center justify-between text-xs"><span class="text-crm-muted">Subtotal</span><span class="font-semibold text-crm-text">{{ vatMoney(ordersStore.currentOrder.totalAmount) }}</span></div>
+              <div v-if="vatRate !== null" class="flex items-center justify-between text-xs"><span class="text-crm-muted">VAT {{ vatRate }}%</span><span class="font-semibold text-crm-text">{{ vatMoney(vatOf(ordersStore.currentOrder.totalAmount)) }}</span></div>
+              <div class="flex items-center justify-between"><span class="text-xs text-crm-muted">{{ vatRate === null ? 'Total before VAT' : 'Total Amount' }}</span><span class="text-lg font-black text-crm-accent">{{ vatMoney(withVat(ordersStore.currentOrder.totalAmount)) }}</span></div>
+              <p v-if="ordersStore.currentOrder.quote?.currency" class="text-[11px] text-crm-muted" data-order-quoted>Quoted {{ currencyStore.formatIn(ordersStore.currentOrder.quote.currency, ordersStore.currentOrder.quote.currencyTotal) }} before VAT, at {{ currencyStore.rateText(ordersStore.currentOrder.quote.currency, currencyStore.codeFor(ordersStore.currentOrder.branchId), ordersStore.currentOrder.quote.exchangeRate) }}</p>
            </div>
            <div v-else class="flex items-center justify-between">
               <span class="text-xs text-crm-muted font-bold">Order Status</span>
               <span class="text-xs font-bold text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-full uppercase tracking-wider">{{ ordersStore.currentOrder.status }}</span>
+           </div>
+           <div class="pt-4 border-t border-crm-border/50" data-order-assignee>
+              <p class="text-xs text-crm-muted mb-2">Assigned to</p>
+              <UiAssigneePicker :person="ordersStore.currentOrder.assignedTo" :can-change="['SUPER', 'ADMIN', 'MANAGER'].includes(authStore.user?.role)" take-type="order" :take-id="ordersStore.currentOrder.id" :save="saveAssignee" @taken="ordersStore.fetchOrderById(route.params.id)" />
+              <UiTransfer type="order" :id="ordersStore.currentOrder.id" :owner-id="ordersStore.currentOrder.assignedTo?.id" class="mt-3" @changed="ordersStore.fetchOrderById(route.params.id)" />
            </div>
            <div class="pt-4 border-t border-crm-border/50 flex items-center justify-between gap-4">
               <UiButton v-if="authStore.hasPermission('deals', 'view')" variant="ghost" size="xs" class="flex-1" @click="navigateTo(`/deals/${ordersStore.currentOrder.dealId}`)">
@@ -360,6 +368,12 @@ const handleStageUpdate = async (stageId, status) => {
   await ordersStore.updateStageStatus(ordersStore.currentOrder.id, stageId, status);
 };
 
+const { rate: vatRate, vatOf, withVat, money: vatMoney } = useVat(() => currencyStore.codeFor(ordersStore.currentOrder?.branchId));
+const saveAssignee = async assignedToId => {
+  const saved = await useApi().patch(`/orders/${ordersStore.currentOrder.id}/assignee`, { assignedToId });
+  ordersStore.currentOrder.assignedTo = saved.assignedTo;
+};
+
 const openAssignModal = (stage) => {
   activeStage.value = stage;
   showAssignModal.value = true;
@@ -387,7 +401,7 @@ const navigateToQuote = () => {
 };
 
 const formatCurrency = (value) => {
-  return currencyStore.formatCurrency(value);
+  return currencyStore.formatCurrency(value, currencyStore.codeFor(ordersStore.currentOrder?.branchId));
 };
 </script>
 

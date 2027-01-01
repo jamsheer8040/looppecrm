@@ -2,7 +2,8 @@
 // Who can see it: SUPER, anyone with Reports → view, or anyone who can assign tickets (dispatchers / managers).
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
-const { branchFilter } = require('../utils/branchScope');
+const { branchFilter, resolveActiveBranchId } = require('../utils/branchScope');
+const { loadMoney } = require('../utils/branchCurrency');
 const { getUserPermissions } = require('./privilege.service');
 const amc = require('../utils/amc');
 
@@ -28,7 +29,8 @@ function range(query) {
 }
 
 // Pure: builds every section from rows already loaded (kept separate so it can be tested without a database).
-function build({ created, resolved, open, visits, contracts, now = new Date() }) {
+// total: adds up amounts of rows that may belong to different branches (utils/branchCurrency)
+function build({ created, resolved, open, visits, contracts, now = new Date(), total = (rows, pick) => rows.reduce((s, r) => s + pick(r), 0) }) {
   const respond = created.filter(t => t.firstRespondedAt).map(t => minutes(t.createdAt, t.firstRespondedAt));
   const resolve = resolved.map(t => minutes(t.createdAt, t.resolvedAt));
   const withSla = resolved.filter(t => t.resolutionDueAt);
@@ -50,9 +52,9 @@ function build({ created, resolved, open, visits, contracts, now = new Date() })
 
   const today = amc.dubaiToday(now);
   const contractRows = contracts.map(c => {
-    const usage = amc.usageSummary(c, { callsUsed: c._calls, callsOpen: 0, schedule: c.schedule });
-    return { id: c.id, contractNumber: c.contractNumber, customer: c.customer?.name, status: amc.displayStatus(c, 30, now), endDate: c.endDate,
-      callsAllowed: c.callsAllowed, callsUsed: c._calls, callsPercent: usage.callsPercent, ppmPlanned: usage.ppmPlanned, ppmDone: usage.ppmDone, ppmOverdue: usage.ppmOverdue, value: Number(c.contractValue) };
+    const usage = amc.usageSummary(c, { ...c._usage, schedule: c.schedule });
+    return { id: c.id, branchId: c.branchId, contractNumber: c.contractNumber, customer: c.customer?.name, status: amc.displayStatus(c, 30, now), endDate: c.endDate,
+      callsAllowed: c.callsAllowed, callsUsed: usage.callsUsed, callsOpen: usage.callsOpen, callsBillable: usage.callsBillable, remote: usage.remote, onsite: usage.onsite, callsPercent: usage.limitPercent, ppmPlanned: usage.ppmPlanned, ppmDone: usage.ppmDone, ppmOverdue: usage.ppmOverdue, value: Number(c.contractValue) };
   });
   const ended = contracts.filter(c => amc.key(c.endDate) < today && ['EXPIRED', 'RENEWED'].includes(c.status));
 
@@ -72,7 +74,7 @@ function build({ created, resolved, open, visits, contracts, now = new Date() })
     csat: { count: rated.length, average: rated.length ? Math.round(rated.reduce((s, t) => s + t.csatRating, 0) * 10 / rated.length) / 10 : null,
       distribution: [5, 4, 3, 2, 1].map(r => ({ rating: r, count: rated.filter(t => t.csatRating === r).length })) },
     contracts: { active: contractRows.filter(c => ['ACTIVE', 'EXPIRING'].includes(c.status)).length, expiring: contractRows.filter(c => c.status === 'EXPIRING').length,
-      overduePpm: contractRows.reduce((s, c) => s + c.ppmOverdue, 0), activeValue: contractRows.filter(c => ['ACTIVE', 'EXPIRING'].includes(c.status)).reduce((s, c) => s + c.value, 0),
+      overduePpm: contractRows.reduce((s, c) => s + c.ppmOverdue, 0), activeValue: total(contractRows.filter(c => ['ACTIVE', 'EXPIRING'].includes(c.status)), c => c.value),
       renewalRate: ended.length ? Math.round(ended.filter(c => c.status === 'RENEWED').length * 100 / ended.length) : null, ended: ended.length,
       rows: contractRows.filter(c => ['ACTIVE', 'EXPIRING'].includes(c.status)).sort((a, b) => (b.callsPercent ?? -1) - (a.callsPercent ?? -1)) }
   };
@@ -82,6 +84,7 @@ async function report(query, user, req) {
   await access(user);
   const { from, to } = range(query);
   const branch = branchFilter(user, req);
+  const view = (await loadMoney(prisma)).view(resolveActiveBranchId(user, req)); // all branches: in the company currency
   const pick = { id: true, type: true, source: true, category: true, priority: true, status: true, createdAt: true, firstRespondedAt: true, resolvedAt: true, responseDueAt: true, resolutionDueAt: true,
     responseBreached: true, resolutionBreached: true, csatRating: true, serialNumber: true, assignedTo: { select: { id: true, name: true } }, customer: { select: { name: true } }, contractAsset: { select: { serialNumber: true } } };
   const [created, resolved, open, visits, contracts] = await Promise.all([
@@ -91,8 +94,8 @@ async function report(query, user, req) {
     prisma.ticketvisit.findMany({ where: { status: 'COMPLETED', checkOutAt: { gte: from, lt: to }, ticket: branch }, select: { checkInAt: true, checkOutAt: true, engineer: { select: { id: true, name: true, companyName: true } } } }),
     prisma.amccontract.findMany({ where: { ...branch, status: { in: ['ACTIVE', 'EXPIRED', 'RENEWED'] } }, include: { customer: { select: { name: true } }, schedule: { select: { dueDate: true, doneAt: true } } } })
   ]);
-  for (const c of contracts) c._calls = await prisma.amcusage.count({ where: { contractId: c.id, kind: 'CALL', billable: false } });
-  return { from, to, ...build({ created, resolved, open, visits, contracts }) };
+  for (const c of contracts) c._usage = await require('./contract.service').usageFor(c.id);
+  return { from, to, ...build({ created, resolved, open, visits, contracts, total: view.sum }) };
 }
 
 module.exports = { report, build };

@@ -15,14 +15,7 @@
       />
     </td>
     <td class="px-4 py-4">
-      <select 
-        v-model="modelValue.language"
-        class="w-full bg-white border border-crm-border rounded-lg px-2 py-1.5 text-xs focus:ring-1 focus:ring-crm-accent outline-none"
-      >
-        <option v-for="lang in languages" :key="lang.value" :value="lang.value">
-          {{ lang.name }}
-        </option>
-      </select>
+      <UiSelect v-model="modelValue.language" size="xs" aria-label="Language" :options="languages.map(l => ({ label: l.name, value: l.value }))" />
     </td>
     <td class="px-4 py-4 text-center">
       <div 

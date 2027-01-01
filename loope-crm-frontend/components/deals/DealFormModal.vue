@@ -123,8 +123,10 @@
       <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
         <UiInput
           v-model.number="form.value"
-          label="Value"
+          :label="`Value (${currency})`"
           type="number"
+          step="any"
+          min="0"
           placeholder="0.00"
           required
           :disabled="loading"
@@ -148,6 +150,8 @@
           max="2099-12-31"
         />
       </div>
+
+      <UiSelect v-if="!deal && assignees.isManager.value" v-model="ownerId" label="Deal Owner" :options="withOwner(assignees.options.value, usual)" :disabled="loading" data-deal-owner />
 
       <div class="space-y-1">
         <label class="text-xs font-bold text-crm-text">Notes & Strategy</label>
@@ -209,6 +213,8 @@ const branchesStore = useBranchesStore();
 const toast = useToast();
 const api = useApi();
 
+const assignees = useAssignees();
+const ownerId = ref(''); const usual = ref(null); // '' = the customer's owner
 const loading = ref(false);
 const error = ref(null);
 const leadsList = ref([]);
@@ -228,7 +234,6 @@ const form = reactive({
   leadId: '',
   stageId: '',
   value: 0,
-  currency: 'USD',
   probability: 0,
   expectedCloseDate: '',
   notes: ''
@@ -284,6 +289,9 @@ const selectedLeadSummary = computed(() => {
   }
   return null;
 });
+
+// A deal is in the currency of its lead's branch.
+const currency = computed(() => useCurrencyStore().codeFor(props.deal?.branchId || selectedLeadSummary.value?.raw?.branchId || props.lead?.branchId));
 
 const filteredLeadOptions = computed(() => {
   const q = leadQuery.value.trim().toLowerCase();
@@ -362,7 +370,7 @@ function onInlineLeadSaved(savedLead) {
 const refreshLeadOptions = async () => {
   try {
     const [leadRes, custRes] = await Promise.allSettled([
-      api.get('/leads', { limit: 100 }),
+      api.get('/leads', { limit: 100, active: 'true' }), // lost and archived leads cannot become deals
       api.get('/customers', { limit: 100 })
     ]);
     if (leadRes.status === 'fulfilled') {
@@ -415,6 +423,8 @@ watch(() => props.modelValue, (isOpen) => {
   leadDropdownOpen.value = false;
   error.value = null;
   refreshLeadOptions();
+  ownerId.value = '';
+  if (!props.deal && assignees.isManager.value) assignees.load();
 
   if (props.deal) {
     Object.assign(form, {
@@ -422,7 +432,6 @@ watch(() => props.modelValue, (isOpen) => {
       leadId: props.deal.leadId || '',
       stageId: props.deal.stageId || '',
       value: Number(props.deal.value) || 0,
-      currency: props.deal.currency || 'USD',
       probability: props.deal.probability || 0,
       expectedCloseDate: props.deal.expectedCloseDate ? props.deal.expectedCloseDate.split('T')[0] : '',
       notes: props.deal.notes || ''
@@ -441,7 +450,6 @@ watch(() => props.modelValue, (isOpen) => {
       leadId: props.lead.id,
       stageId: discoveryStage?.id || '',
       value: 0,
-      currency: 'USD',
       probability: discoveryStage?.probability || 10,
       expectedCloseDate: defaultDate.toISOString().split('T')[0],
       notes: ''
@@ -456,13 +464,19 @@ watch(() => props.modelValue, (isOpen) => {
       leadId: '',
       stageId: discoveryStage?.id || '',
       value: 0,
-      currency: 'USD',
       probability: discoveryStage?.probability || 10,
       expectedCloseDate: '',
       notes: ''
     });
   }
 
+}, { immediate: true });
+
+watch(() => [props.modelValue, form.leadId], async ([open, leadId]) => {
+  usual.value = null;
+  if (!open || props.deal || !leadId || !assignees.isManager.value) return;
+  const owner = await api.get('/quotes/default-owner', { leadId }).catch(() => null);
+  if (form.leadId === leadId) usual.value = owner;
 }, { immediate: true });
 
 // Auto-update probability when stage changes in creation
@@ -492,6 +506,7 @@ const handleSubmit = async () => {
     }
 
     const payload = { ...form };
+    if (!props.deal && assignees.isManager.value) payload.ownerId = assigneeValue(ownerId.value);
     if (!payload.branchId && branchesStore.activeBranchId) {
       payload.branchId = branchesStore.activeBranchId;
     }

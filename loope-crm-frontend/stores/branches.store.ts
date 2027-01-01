@@ -6,6 +6,7 @@ interface Branch {
   code: string;
   color: string;
   isActive: boolean;
+  currency?: string | null; // base currency; empty = the company currency
   _count?: { users: number; leads: number; deals: number };
 }
 
@@ -17,9 +18,16 @@ interface BranchStats {
   users: { total: number };
 }
 
+// Base currency by branch, remembered so that amounts have the right label before the branches are loaded.
+const CURRENCY_KEY = 'loope_branch_currencies';
+const savedCurrencies = (): Record<string, string | null> => {
+  try { return (import.meta.client && JSON.parse(localStorage.getItem(CURRENCY_KEY) || '{}')) || {}; } catch { return {}; }
+};
+
 export const useBranchesStore = defineStore('branches', {
   state: () => ({
     branches: [] as Branch[],
+    currencyByBranch: savedCurrencies(),
     activeBranchId: (import.meta.client ? localStorage.getItem('loope_active_branch_id') : null) as string | null,
     currentBranchStats: null as BranchStats | null,
     allBranchesStats: [] as BranchStats[],
@@ -32,6 +40,7 @@ export const useBranchesStore = defineStore('branches', {
         const api = useApi();
         // Listing allocated metadata is independent of a previously selected branch.
         this.branches = await api.get('/branches');
+        this.rememberCurrencies();
         
         // Ensure activeBranchId is initialized to an allowed branch for the current user
         const authStore = useAuthStore();
@@ -44,16 +53,21 @@ export const useBranchesStore = defineStore('branches', {
         this.loading = false;
       }
     },
+    rememberCurrencies() {
+      this.currencyByBranch = Object.fromEntries(this.branches.map(b => [b.id, b.currency || null]));
+      if (import.meta.client) localStorage.setItem(CURRENCY_KEY, JSON.stringify(this.currencyByBranch));
+    },
     setActiveBranch(id: string) {
       this.activeBranchId = id;
       if (import.meta.client) {
         localStorage.setItem('loope_active_branch_id', id);
       }
     },
-    async createBranch(data: { name: string; code: string; color: string }) {
+    async createBranch(data: { name: string; code: string; color: string; currency?: string | null }) {
       const api = useApi();
       const res = await api.post('/branches', data);
       this.branches.push(res);
+      this.rememberCurrencies();
       return res;
     },
     async updateBranch(id: string, data: Partial<Branch>) {
@@ -61,6 +75,7 @@ export const useBranchesStore = defineStore('branches', {
       const res = await api.put(`/branches/${id}`, data);
       const idx = this.branches.findIndex(b => b.id === id);
       if (idx > -1) this.branches[idx] = res;
+      this.rememberCurrencies();
       return res;
     },
     async deleteBranch(id: string) {

@@ -66,7 +66,7 @@
         <!-- Sales Target -->
         <UiInput
           id="user-target"
-          label="Sales Target"
+          :label="`Sales Target (${useCurrencyStore().codeFor(form.role === 'SUPER' ? 'all' : form.allowedBranchIds?.[0] || form.branchId)})`"
           type="number"
           v-model="form.target"
           placeholder="0.00"

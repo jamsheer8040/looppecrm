@@ -76,6 +76,8 @@
         <QuotesQuoteItemsTable
           v-model:items="local.items"
           :currency="currency"
+          :base-currency="baseCurrency"
+          :rate="rate"
           :products="products"
           @recalc="emitUpdate"
         />
@@ -122,6 +124,7 @@
                       :products="products"
                       placeholder="e.g. On-site installation"
                       custom-class="w-full bg-transparent border-0 outline-none focus:ring-0 text-sm font-bold px-2.5 py-2 placeholder:font-normal placeholder:text-crm-muted"
+                      @update:model-value="emitUpdate"
                       @select="match => handleProductSelect(it, match)"
                     />
                   </td>
@@ -154,7 +157,7 @@
                       <input
                         v-model.number="local.groupPrice"
                         type="number"
-                        step="0.01"
+                        step="any"
                         placeholder="0.00"
                         data-group-price-input
                         class="w-full min-w-0 bg-transparent border-0 outline-none focus:ring-0 text-base font-black text-crm-text text-right p-0 tabular-nums"
@@ -203,8 +206,7 @@
       <div v-if="local.showSubtotal" class="flex flex-col items-end">
         <p class="text-[10px] font-black uppercase tracking-widest text-crm-muted">Section Total</p>
         <p class="text-lg font-black text-crm-text tabular-nums leading-tight">
-          <span class="text-xs text-crm-muted font-bold mr-1">{{ currency }}</span>
-          {{ formatCurrency(sectionTotal) }}
+          {{ currency === (baseCurrency || currencyStore.currencyCode) ? currencyStore.formatCurrency(sectionTotal, currency) : currencyStore.formatIn(currency, sectionTotal) }}
         </p>
       </div>
     </div>
@@ -233,6 +235,8 @@ const props = defineProps({
   index: { type: Number, required: true },
   totalSections: { type: Number, required: true },
   currency: { type: String, default: 'AED' },
+  baseCurrency: { type: String, default: '' },
+  rate: { type: Number, default: 1 },
   products: { type: Array, default: () => [] }
 });
 
@@ -343,8 +347,4 @@ function handleProductSelect(item, product) {
   }
   emitUpdate();
 }
-
-const formatCurrency = (value) => {
-  return currencyStore.formatCurrency(value);
-};
 </script>

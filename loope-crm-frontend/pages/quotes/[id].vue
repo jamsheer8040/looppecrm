@@ -35,6 +35,7 @@
 
         <!-- Action Buttons -->
         <div class="flex items-center gap-2 flex-wrap xl:justify-end no-print">
+          <UiFlag type="quote" :id="quote.id" :label="quote.quoteNumber" />
           <PocsCreateButton source-type="QUOTE" :source-id="quote.id" />
 
           <!-- DRAFT actions -->
@@ -172,6 +173,13 @@
         </div>
       </div>
 
+      <!-- Assigned person: staff only -->
+      <div class="mb-6 bg-white rounded-2xl border border-crm-border p-4 max-w-sm no-print" data-quote-assignee>
+        <p class="text-xs text-crm-muted mb-2">Assigned to</p>
+        <UiAssigneePicker :person="quote.assignedTo" :can-change="['SUPER', 'ADMIN', 'MANAGER'].includes(auth.user?.role) && auth.hasPermission('quotes', 'edit')" take-type="quote" :take-id="quote.id" :save="saveAssignee" @taken="load" />
+        <UiTransfer type="quote" :id="quote.id" :owner-id="quote.assignedTo?.id" class="mt-3" @changed="load" />
+      </div>
+
       <!-- Status Timeline -->
       <div class="mb-8 no-print">
         <QuotesQuoteStatusTimeline :status="quote.status" :requiresApproval="quote.requiresApproval" />
@@ -207,9 +215,14 @@
       <div v-if="!doc" class="bg-white rounded-2xl border border-crm-border p-8"><UiSkeleton class="h-96 w-full" /></div>
       <QuotesQuoteDocumentPreview v-else :doc="doc" :template="selectedTemplate" :logo-url="logoUrl" :deal-id="quote.dealId || ''" printable />
 
+      <p v-if="quote.currency" class="mt-4 bg-indigo-50/60 border border-indigo-100 rounded-2xl px-4 py-3 text-sm text-crm-text no-print max-w-[900px] mx-auto" data-quote-conversion>
+        The customer is quoted <strong>{{ currencyStore.formatIn(quote.currency, quote.currencyTotal) }}</strong>. The sales order {{ hasOrder ? 'is' : 'will be' }} <strong>{{ fmtCurrency(quote.totalAmount) }}</strong>.
+        <span class="block text-xs text-crm-muted mt-0.5">Before VAT, at {{ currencyStore.rateText(quote.currency, baseCurrency, quote.exchangeRate) }}. This note is for staff only.</span>
+      </p>
+
       <!-- Internal pricing: staff only, never on the customer document -->
       <details v-if="quote && internalItems.length" class="mt-4 bg-white rounded-2xl border border-crm-border p-4 no-print max-w-[900px] mx-auto" data-internal-pricing>
-        <summary class="cursor-pointer text-sm font-semibold text-crm-text">Internal pricing <span class="text-xs font-normal text-crm-muted">(cost, discount and margin, not shown to the customer)</span></summary>
+        <summary class="cursor-pointer text-sm font-semibold text-crm-text">Internal pricing <span class="text-xs font-normal text-crm-muted">(cost, discount and margin{{ quote.currency ? ` in ${baseCurrency}` : '' }}, not shown to the customer)</span></summary>
         <div class="overflow-x-auto mt-3">
           <table class="w-full text-sm">
             <thead><tr class="text-xs text-crm-muted text-left border-b border-crm-border"><th class="p-2">Product</th><th class="p-2 text-right">Qty</th><th class="p-2 text-right">Cost</th><th class="p-2">Cost Source</th><th class="p-2 text-right">Unit Price</th><th class="p-2 text-right">Disc %</th><th class="p-2 text-right">Total</th><th class="p-2 text-right">Margin</th></tr></thead>
@@ -237,7 +250,7 @@
             </tbody>
           </table>
         </div>
-        <p v-if="Number(quote.discountPercent)" class="text-xs text-crm-muted mt-2">Quote discount: {{ Number(quote.discountPercent).toFixed(1) }}%</p>
+        <p v-if="Number(quote.discountPercent)" class="text-xs text-crm-muted mt-2">Total discount: {{ Number(quote.discountPercent).toFixed(1) }}%{{ Number(quote.globalDiscount) ? ` (including ${Number(quote.globalDiscount)}% global discount)` : '' }}</p>
       </details>
       </div>
 
@@ -314,7 +327,6 @@
       :quote-id="quote.id"
       :deal="quote.deal"
       :target-label="quote.lead?.customer?.name || quote.lead?.company || [quote.lead?.firstName, quote.lead?.lastName].filter(Boolean).join(' ')"
-      :currency="currencyStore.currencyCode"
       @saved="load"
     />
 
@@ -413,6 +425,11 @@ const canConvertToOrder = computed(() => !!quote.value && !hasOrder.value &&
   (quote.value.status === 'ACCEPTED' || (Boolean(quote.value.sentAt) && canMarkSent.value)));
 
 // ─── Load ────────────────────────────────────────────────────────────────────
+const saveAssignee = async assignedToId => {
+  const saved = await useApi().patch(`/quotes/${quote.value.id}/assignee`, { assignedToId });
+  quote.value.assignedTo = saved.assignedTo;
+};
+
 const load = async () => {
   loading.value = true;
   error.value = null;
@@ -449,8 +466,9 @@ const statusClass = computed(() => {
 });
 
 // ─── Formatting ──────────────────────────────────────────────────────────────
+const baseCurrency = computed(() => currencyStore.codeFor(quote.value?.branchId)); // costs and the sales order are in it
 const fmtCurrency = (val) => {
-  return currencyStore.formatCurrency(val, null, 2);
+  return currencyStore.formatCurrency(val, baseCurrency.value, 2);
 };
 
 const formatDate = (d) => {

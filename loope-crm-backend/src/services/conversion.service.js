@@ -4,13 +4,16 @@ const leadService = require('./lead.service');
 const { assertBranchAccess } = require('../utils/branchScope');
 const { lifecycleChange, closed } = require('../utils/leadLifecycle');
 const { persistLead } = require('../utils/persistLead');
+const { usualOwner, setFirstOwner } = require('../utils/accountOwner');
+const { newAssignee, notifyAssigned } = require('../utils/assignee');
+const { loadMoney } = require('../utils/branchCurrency');
 
 /**
  * Convert Lead to Deal
  */
 
 const convertLead = async (leadId, dealData, user) => {
-  return await prisma.$transaction(async (tx) => {
+  const created = await prisma.$transaction(async (tx) => {
     // 1. Get Lead
     const lead = await tx.lead.findUnique({
       where: { id: leadId }
@@ -49,11 +52,11 @@ const convertLead = async (leadId, dealData, user) => {
       data: {
         title: dealData.title || `${lead.company || lead.firstName || 'Lead'} - Deal`,
         value: Number(dealData.value) || 0,
-        currency: dealData.currency || 'USD',
+        currency: (await loadMoney(tx)).codeFor(lead.branchId),
         expectedCloseDate: dealData.expectedCloseDate ? new Date(dealData.expectedCloseDate) : new Date(Date.now() + 30*24*60*60*1000),
         probability: Number(dealData.probability) || 10,
         stageId: stageId,
-        ownerId: user.id,
+        ownerId: await newAssignee(tx, dealData.ownerId, user, lead.branchId, await usualOwner(tx, lead, user)),
         branchId: lead.branchId,
         leadId: lead.id,
         status: 'OPEN'
@@ -87,6 +90,9 @@ const convertLead = async (leadId, dealData, user) => {
 
     return deal;
   });
+  await setFirstOwner(prisma, { leadId, userId: created.ownerId, actorId: user.id });
+  await notifyAssigned(created.ownerId, user, 'Deal assigned to you', created.title, created.id, 'DEAL');
+  return created;
 };
 
 module.exports = {

@@ -7,7 +7,7 @@
       <div>
         <h4 class="text-base font-bold text-amber-900">Manager Approval Required</h4>
         <p class="text-sm text-amber-700 mt-1">
-          This quote applies a global discount of <span class="font-bold">{{ Number(quote.discountPercent).toFixed(1) }}%</span>, which exceeds the standard 20% limit. Please review the line items and terms before approving.
+          This quote applies a total discount of <span class="font-bold">{{ Number(quote.discountPercent).toFixed(1) }}%</span>, which exceeds the standard 20% limit. Please review the line items and terms before approving.
         </p>
       </div>
     </div>

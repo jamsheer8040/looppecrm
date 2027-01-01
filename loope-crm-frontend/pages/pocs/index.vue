@@ -14,7 +14,7 @@
         <p class="text-sm text-crm-text-secondary mt-3">{{ item.customer?.name || item.lead?.company }} · {{ item.vendor?.name }}</p>
         <p class="text-xs text-crm-muted mt-2">Expected start {{ item.plannedStartDate.slice(0, 10) }} · End {{ item.plannedEndDate.slice(0, 10) }}</p>
         <div class="h-2 bg-crm-raised rounded-full mt-4 overflow-hidden"><div class="h-full bg-crm-accent rounded-full" :style="{ width: `${item.progress.percent}%` }" /></div>
-        <div class="flex justify-between text-xs mt-2"><span class="text-crm-muted">{{ item.startedAt ? item.progress.percent + '% time elapsed' : 'Not started' }} · {{ item.assignedTo?.name }}</span><span v-if="item.progress.overdue" class="text-crm-danger">Overdue</span></div>
+        <div class="flex justify-between text-xs mt-2"><span class="text-crm-muted">{{ item.startedAt ? item.progress.percent + '% time elapsed' : 'Not started' }} · {{ item.assignedTo?.name || 'Unassigned' }}</span><span v-if="item.progress.overdue" class="text-crm-danger">Overdue</span></div>
       </NuxtLink>
     </div>
     <div v-if="total > 20" class="flex items-center justify-end gap-4 text-sm"><UiButton variant="secondary" size="sm" :disabled="page === 1 || loading" @click="page--; load()">Previous</UiButton><span>{{ page }} / {{ Math.ceil(total / 20) }}</span><UiButton variant="secondary" size="sm" :disabled="page * 20 >= total || loading" @click="page++; load()">Next</UiButton></div>

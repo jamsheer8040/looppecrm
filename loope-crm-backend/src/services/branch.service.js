@@ -1,6 +1,33 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { allowedBranchIds } = require('../utils/branchScope');
+const { loadMoney } = require('../utils/branchCurrency');
+
+// The branch's base currency as saved: null for the company currency. It needs an exchange rate, for totals over all branches.
+const readCurrency = async value => {
+  if (value === null || value === '') return null;
+  const money = await loadMoney(prisma);
+  const code = typeof value === 'string' ? value.trim().toUpperCase() : '';
+  if (code === money.company) return null;
+  if (!/^[A-Z]{3}$/.test(code) || !money.currencies.some(c => c.code === code && Number(c.rate) > 0)) {
+    throw { message: `${code || 'This currency'} has no exchange rate yet. Add it in Settings, under Masters, Currency.`, statusCode: 400 };
+  }
+  return code;
+};
+
+// Saved amounts are not converted, so the currency is fixed once the branch has any.
+const pricedRecords = async branchId => {
+  const where = { branchId };
+  const counts = await Promise.all([
+    ['products', prisma.product.count({ where: { ...where, OR: [{ unitPrice: { gt: 0 } }, { unitCost: { gt: 0 } }] } })],
+    ['deals', prisma.deal.count({ where: { ...where, value: { gt: 0 } } })],
+    ['quotes', prisma.quote.count({ where })],
+    ['orders', prisma.salesorder.count({ where })],
+    ['AMC contracts', prisma.amccontract.count({ where })],
+    ['customers with a credit limit', prisma.customer.count({ where: { ...where, creditLimit: { gt: 0 } } })]
+  ].map(async ([name, count]) => [name, await count]));
+  return counts.filter(([, count]) => count > 0).map(([name]) => name);
+};
 
 /**
  * Get all branches
@@ -9,7 +36,7 @@ const getBranches = async (user) => {
   if (user.role !== 'SUPER') {
     return prisma.branch.findMany({
       where: { id: { in: allowedBranchIds(user) } },
-      select: { id: true, name: true, code: true, color: true, isActive: true },
+      select: { id: true, name: true, code: true, color: true, isActive: true, currency: true },
       orderBy: { name: 'asc' },
     });
   }
@@ -56,7 +83,7 @@ const getBranchById = async (id) => {
 /**
  * Create new branch
  */
-const createBranch = async ({ name, code, color }) => {
+const createBranch = async ({ name, code, color, currency = null }) => {
   // Validate code (2-4 uppercase chars)
   const cleanCode = code.toUpperCase().trim();
   if (!/^[A-Z]{2,4}$/.test(cleanCode)) {
@@ -73,7 +100,8 @@ const createBranch = async ({ name, code, color }) => {
     data: {
       name,
       code: cleanCode,
-      color: color || '#6366F1'
+      color: color || '#6366F1',
+      currency: await readCurrency(currency)
     }
   });
 };
@@ -87,6 +115,14 @@ const updateBranch = async (id, data) => {
     if (!/^[A-Z]{2,4}$/.test(data.code)) {
       throw { message: 'Code must be 2-4 uppercase characters', statusCode: 400 };
     }
+  }
+
+  if (data.currency !== undefined) {
+    const current = await prisma.branch.findUnique({ where: { id }, select: { currency: true } });
+    if (!current) throw { message: 'Branch not found', statusCode: 404 };
+    data = { ...data, currency: await readCurrency(data.currency) };
+    const priced = data.currency !== current.currency ? await pricedRecords(id) : [];
+    if (priced.length) throw { message: `This branch already has ${priced.join(', ')}, so its currency can't be changed.`, statusCode: 409 };
   }
 
   return await prisma.branch.update({

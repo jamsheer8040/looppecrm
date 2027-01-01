@@ -1,6 +1,7 @@
 <template>
   <div class="space-y-6 pb-10"><NuxtLink to="/purchases" class="text-sm text-crm-accent">← Purchases</NuxtLink><p v-if="error" role="alert" class="text-crm-danger">{{ error }} <button class="underline" @click="load">Refresh</button></p><p v-if="loading">Loading purchase…</p>
     <template v-if="order"><div class="flex flex-wrap items-center justify-between gap-4"><div><h1 class="text-2xl font-bold">{{ order.number }}</h1><span class="inline-block mt-2 rounded-full px-3 py-1 bg-crm-accent/10 text-crm-accent text-sm">{{ label(order.status) }}</span></div><div class="flex flex-wrap gap-2">
+      <UiFlag type="purchase" size="md" :id="order.id" :label="order.number" />
       <UiButton v-if="order.status === 'DRAFT' && can('edit')" variant="secondary" :disabled="busy" @click="editing = !editing">{{ editing ? 'Close Editor' : 'Edit Draft' }}</UiButton>
       <UiButton v-if="order.status === 'DRAFT' && can('edit') && !editing" :disabled="busy" @click="action('submit')">Submit for Approval</UiButton>
       <template v-if="order.status === 'PENDING_APPROVAL' && canApprove"><UiButton :disabled="busy" @click="action('approve')">Approve Purchase</UiButton><UiButton variant="secondary" :disabled="busy" @click="reasonAction = 'return'; reason = ''">Return to Draft</UiButton></template>
@@ -18,12 +19,13 @@
 </template>
 <script setup>
 import { dubaiToday } from '~/utils/leadDates';
+import { currencyDecimals } from '~/stores/currency.store';
 definePageMeta({ middleware: 'auth' }); const api = useApi(), auth = useAuthStore(), route = useRoute();
 const order = ref(null), loading = ref(false), busy = ref(false), error = ref(''), editing = ref(false), reasonAction = ref(''), reason = ref(''), modalError = ref('');
 const receiving = ref(false), receiptDate = ref(''), receiptNotes = ref(''), receiptLines = ref([]); let requestKey = '', receiptPayload = null;
 const can = action => auth.hasPermission('purchases', action); const canApprove = computed(() => ['SUPER','ADMIN','MANAGER'].includes(auth.user?.role) && can('approve'));
 const snapshot = computed(() => { try { return JSON.parse(order.value?.supplierSnapshot || '{}'); } catch { return order.value?.supplier || {}; } });
-const money = value => Number(value).toFixed(2), label = value => value.toLowerCase().replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
+const money = value => Number(value).toFixed(currencyDecimals(order.value.currency)), label = value => value.toLowerCase().replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
 const stamp = value => new Date(value).toLocaleString('en-GB', { timeZone: 'Asia/Dubai' });
 async function load() { loading.value = true; error.value = ''; try { order.value = await api.get(`/purchases/${route.params.id}`); } catch (e) { error.value = e.data?.message || 'Could not load purchase'; } finally { loading.value = false; } }
 function saved(result) { order.value = result; editing.value = false; }

@@ -14,21 +14,22 @@ function date(value) {
   if (!Number.isFinite(result.getTime()) || result.toISOString().slice(0, 10) !== value) fail('Select a valid date');
   return result;
 }
-function money(value, max = '999999999') {
-  if (!['number', 'string'].includes(typeof value) || !/^\d{1,9}(\.\d{1,2})?$/.test(String(value))) fail('Use non-negative amounts with up to two decimal places');
+function money(value, max = '999999999', decimals = 2) {
+  if (!['number', 'string'].includes(typeof value) || !/^\d{1,9}(\.\d{1,3})?$/.test(String(value)) || (String(value).split('.')[1] || '').length > decimals) fail(`Use non-negative amounts with up to ${decimals === 3 ? 'three' : decimals === 2 ? 'two' : decimals} decimal places`);
   const result = new Decimal(value);
   if (result.gt(max)) fail('Amount exceeds the allowed maximum');
   return result;
 }
-function lines(input) {
+// decimals: of the order's currency (OMR has 3)
+function lines(input, decimals = 2) {
   if (!Array.isArray(input) || !input.length || input.length > 100) fail('Add between 1 and 100 purchase items');
   return input.map((item, position) => {
     if (!Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 1000000) fail('Quantity must be a whole number between 1 and 1,000,000');
-    const unitCost = money(item.unitCost), taxRate = money(item.taxRate ?? 0, '100');
-    const subtotal = unitCost.mul(item.quantity).toDecimalPlaces(2);
-    const taxTotal = subtotal.mul(taxRate).div(100).toDecimalPlaces(2);
+    const unitCost = money(item.unitCost, undefined, decimals), taxRate = money(item.taxRate ?? 0, '100');
+    const subtotal = unitCost.mul(item.quantity).toDecimalPlaces(decimals);
+    const taxTotal = subtotal.mul(taxRate).div(100).toDecimalPlaces(decimals);
     const total = subtotal.plus(taxTotal);
-    if (total.gt('9999999999999.99')) fail('Line total is too large');
+    if (total.gt('999999999999.999')) fail('Line total is too large');
     return { productId: text(item.productId, 100), name: text(item.name, 200, true, `Item ${position + 1} name`), quantity: item.quantity, unitCost, taxRate, subtotal, taxTotal, total, position };
   });
 }
@@ -36,7 +37,7 @@ function totals(items) {
   const result = {};
   for (const key of ['subtotal', 'taxTotal', 'total']) {
     result[key] = items.reduce((sum, item) => sum.plus(item[key]), new Decimal(0));
-    if (result[key].gt('9999999999999.99')) fail('Order total is too large');
+    if (result[key].gt('999999999999.999')) fail('Order total is too large');
   }
   return result;
 }

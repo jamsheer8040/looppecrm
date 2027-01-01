@@ -42,11 +42,12 @@
       </div>
       
       <div class="flex flex-wrap items-center gap-3">
+        <UiFlag type="lead" :id="leadsStore.currentLead.id" :label="leadsStore.currentLead.company" />
         <PocsCreateButton source-type="LEAD" :source-id="leadsStore.currentLead.id" />
         <TicketsCreateButton type="SITE_VISIT" field="leadId" :id="leadsStore.currentLead.id" :label="leadsStore.currentLead.company || [leadsStore.currentLead.firstName, leadsStore.currentLead.lastName].filter(Boolean).join(' ')" text="Site Visit" />
         <UiButton 
-          v-if="!leadsStore.currentLead.deals?.length"
-          size="sm" 
+          v-if="canConvert && !leadsStore.currentLead.deals?.length && !isClosed"
+          size="sm"  
           class="bg-indigo-600 hover:bg-indigo-700 text-white border-transparent"
           @click="convertToDeal"
         >
@@ -62,8 +63,8 @@
           <Check class="w-3.5 h-3.5 text-emerald-600" />
           Converted · {{ leadsStore.currentLead.convertedOrder.orderNumber }}
         </NuxtLink>
-        <div 
-          v-else
+        <div
+          v-else-if="leadsStore.currentLead.deals?.length"
           class="px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200/80 text-xs font-bold flex items-center gap-1.5 opacity-90 cursor-default"
         >
           <Check class="w-3.5 h-3.5 text-emerald-600" />
@@ -160,7 +161,7 @@
           <UiButton v-if="canEdit && isClosed && !isConverted" variant="secondary" size="sm" class="mt-4" @click="openStage('CONTACTED')">Reopen Lead</UiButton>
         </UiCard>
         <!-- Assigned User -->
-        <UiCard title="Assignment">
+        <UiCard :title="ownerTitle" data-lead-owner>
           <p class="text-xs text-crm-muted mb-3">Created by {{ leadsStore.currentLead.createdBy?.name || 'Unknown (existing lead)' }}</p>
           <div class="flex items-center justify-between">
             <div class="flex items-center gap-3">
@@ -169,10 +170,15 @@
                 <p class="text-sm font-bold text-crm-text">{{ leadsStore.currentLead.assignedTo?.name || 'Unassigned' }}</p>
               </div>
             </div>
-            <UiButton v-if="isAdminOrManager && authStore.hasPermission('leads', 'assign')" variant="ghost" size="sm" @click="startAssigning">Change</UiButton>
+            <div class="flex items-center gap-2">
+              <UiTakeButton v-if="!leadsStore.currentLead.assignedTo && canTake" type="lead" :id="leadsStore.currentLead.id" @taken="refreshLead" />
+              <UiButton v-if="isAdminOrManager && authStore.hasPermission('leads', 'assign')" variant="ghost" size="sm" @click="startAssigning">{{ leadsStore.currentLead.assignedTo ? 'Change' : 'Assign' }}</UiButton>
+            </div>
           </div>
+          <UiTransfer type="lead" :id="leadsStore.currentLead.id" :owner-id="leadsStore.currentLead.assignedTo?.id" class="mt-3" @changed="refreshLead" />
           <div v-if="isAssigning" class="mt-4 space-y-3 pt-4 border-t border-crm-border">
-            <UiSelect v-model="newAssigneeId" :options="userOptions" placeholder="Select Agent" />
+            <p v-if="managesAccount" class="text-xs text-crm-muted">Choosing someone makes them the account manager of {{ account.name }} and moves its open leads. Unassigned affects only this lead.</p>
+            <UiSelect v-model="newAssigneeId" :options="userOptions" placeholder="Select person" />
             <div class="flex justify-end gap-2">
               <UiButton variant="ghost" size="xs" @click="isAssigning = false">Cancel</UiButton>
               <UiButton size="xs" @click="saveAssignee" :loading="assigning">Save</UiButton>
@@ -224,7 +230,7 @@
               </div>
               <div class="flex items-center justify-between mt-1.5">
                 <span class="text-[10px] text-crm-muted font-bold uppercase tracking-tight">{{ deal.stage?.name }}</span>
-                <span class="text-xs font-black text-crm-accent">{{ currencyStore.formatCurrency(deal.value) }}</span>
+                <span class="text-xs font-black text-crm-accent">{{ currencyStore.formatCurrency(deal.value, currencyStore.codeFor(deal.branchId)) }}</span>
               </div>
               <div v-if="deal.expectedCloseDate" class="flex items-center gap-1 mt-2.5 pt-2 border-t border-crm-border/50">
                 <Clock class="w-3 h-3 text-crm-muted" />
@@ -256,6 +262,13 @@
 
 
 
+  </div>
+  <div v-else-if="leadsStore.leadError" class="py-20 text-center space-y-4" role="alert" data-lead-error>
+    <p class="text-sm text-crm-danger">{{ leadsStore.leadError }}</p>
+    <div class="flex justify-center gap-2">
+      <UiButton variant="secondary" size="sm" @click="refreshLead">Try again</UiButton>
+      <UiButton variant="ghost" size="sm" @click="navigateTo('/leads')">Back to leads</UiButton>
+    </div>
   </div>
   <div v-else class="flex flex-col items-center justify-center py-20">
     <UiSkeleton width="60px" height="60px" rounded="full" class="mb-4" />
@@ -296,7 +309,11 @@ const contactSummary = computed(() => [
   { key: 'EMAIL', label: 'Email', icon: Mail }
 ].map(channel => ({ ...channel, count: (leadsStore.currentLead?.followUps || []).filter(contact => contact.channel === channel.key).length })));
 const historyIcon = entry => entry.contact ? contactSummary.value.find(channel => channel.key === entry.contact.channel)?.icon || MessageCircle : entry.id.startsWith('stage:') ? ArrowRightLeft : StickyNote;
-const canEdit = computed(() => authStore.hasPermission('leads', 'edit'));
+const { canTake, isManager } = useAssignees();
+// Agents take an unassigned lead before working on it.
+const mayWork = computed(() => isManager.value || Boolean(leadsStore.currentLead?.assignedToId || leadsStore.currentLead?.assignedTo));
+const canEdit = computed(() => mayWork.value && authStore.hasPermission('leads', 'edit'));
+const canConvert = computed(() => mayWork.value && authStore.hasPermission('leads', 'convert_deal') && authStore.hasPermission('deals', 'create'));
 const isClosed = computed(() => ['LOST', 'ARCHIVED'].includes(leadsStore.currentLead?.status));
 const isConverted = computed(() => !!leadsStore.currentLead?.convertedAt);
 const isOverdue = computed(() => leadsStore.currentLead?.nextFollowUpDate && leadDate(leadsStore.currentLead.nextFollowUpDate) < dubaiToday());
@@ -326,23 +343,27 @@ async function downloadContact(contact) {
 
 const isAdminOrManager = computed(() => ['SUPER', 'ADMIN', 'MANAGER'].includes(authStore.user?.role));
 
+// A customer's account manager owns its open leads; a closed lead keeps the owner it had.
+const account = computed(() => leadsStore.currentLead?.linkedCustomer || leadsStore.currentLead?.customer || null);
+const managesAccount = computed(() => Boolean(account.value && !isClosed.value && !isConverted.value));
+const ownerTitle = computed(() => managesAccount.value && leadsStore.currentLead?.assignedTo ? 'Account Manager' : 'Lead Owner');
 const isAssigning = ref(false);
 const newAssigneeId = ref('');
 const assigning = ref(false);
 const users = ref([]);
 
 const userOptions = computed(() => {
-  return users.value.map(u => ({ label: u.name, value: u.id }));
+  return [{ label: 'Unassigned', value: UNASSIGNED }, ...users.value.map(u => ({ label: u.name, value: u.id }))];
 });
 
 const startAssigning = async () => {
   isAssigning.value = true;
-  newAssigneeId.value = leadsStore.currentLead?.assignedToId || '';
+  newAssigneeId.value = leadsStore.currentLead?.assignedToId || UNASSIGNED;
   if (users.value.length === 0) {
     try {
       const api = useApi();
-      const res = await api.get('/users');
-      users.value = res.data || res;
+      const res = await api.get('/users', { limit: 200, status: 'ACTIVE' });
+      users.value = (res.data || res).filter(u => u.role !== 'EXTERNAL_ENGINEER');
     } catch (err) {
       console.error('Failed to load users', err);
     }
@@ -352,12 +373,12 @@ const startAssigning = async () => {
 const saveAssignee = async () => {
   assigning.value = true;
   try {
-    await leadsStore.updateLead(route.params.id, { assignedToId: newAssigneeId.value });
-    toast.showSuccess('Lead reassigned successfully');
+    await leadsStore.updateLead(route.params.id, { assignedToId: assigneeValue(newAssigneeId.value) ?? null });
+    toast.showSuccess(newAssigneeId.value === UNASSIGNED ? 'Lead left unassigned' : managesAccount.value ? 'Account manager changed' : 'Lead owner changed');
     isAssigning.value = false;
     await leadsStore.fetchLeadById(route.params.id);
   } catch(err) {
-    toast.showError('Failed to reassign lead');
+    toast.showError(err.data?.message || err.response?._data?.message || 'Could not change the owner');
   } finally {
     assigning.value = false;
   }

@@ -329,7 +329,7 @@ const props = defineProps({
   thumbnail: { type: Boolean, default: false }
 });
 
-const money = v => Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money = v => Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: props.doc.decimals ?? 2, maximumFractionDigits: props.doc.decimals ?? 2 });
 
 const regularTermPairs = computed(() => [
   ...(props.doc.customer?.address ? [['Delivered Point', props.doc.customer.address]] : []),

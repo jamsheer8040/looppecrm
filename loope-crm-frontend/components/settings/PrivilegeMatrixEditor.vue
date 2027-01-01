@@ -84,15 +84,7 @@
                 <!-- Scope Selector (ALL vs OWN) -->
                 <div v-if="module.hasScope" class="mt-2 flex items-center gap-2 text-[11px]">
                   <span class="text-crm-muted font-medium">Data Scope:</span>
-                  <select
-                    :value="getScope(module.key)"
-                    @change="updateScope(module.key, $event.target.value)"
-                    :disabled="readOnly || !isModuleEnabled(module.key)"
-                    class="text-xs bg-white border border-crm-border rounded px-2 py-0.5 font-semibold text-crm-text focus:outline-none focus:border-crm-accent disabled:opacity-50"
-                  >
-                    <option value="ALL">All Branch Data</option>
-                    <option value="OWN">Assigned Only (Own)</option>
-                  </select>
+                  <UiSelect :model-value="getScope(module.key)" size="xs" class="!w-44" aria-label="Data access" :disabled="readOnly || !isModuleEnabled(module.key)" :options="[{ label: 'All Branch Data', value: 'ALL' }, { label: 'Assigned Only (Own)', value: 'OWN' }]" @update:model-value="v => updateScope(module.key, v)" />
                 </div>
               </div>
 
@@ -139,7 +131,7 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue';
+import { computed } from 'vue';
 
 const props = defineProps({
   modelValue: {
@@ -158,8 +150,10 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue']);
 
-// Local definitions fallback if not passed externally
-const moduleDefinitions = ref([
+// The server's list is complete; this one is only used if it cannot be loaded.
+const privileges = usePrivilegesStore();
+const moduleDefinitions = computed(() => privileges.moduleDefinitions.length ? privileges.moduleDefinitions : fallbackDefinitions);
+const fallbackDefinitions = [
   {
     group: 'Overview',
     modules: [
@@ -332,7 +326,7 @@ const moduleDefinitions = ref([
       }
     ]
   }
-]);
+];
 
 const currentMatrix = computed(() => props.modelValue || {});
 
@@ -360,7 +354,8 @@ const toggleAction = (moduleKey, actionKey, checked) => {
   updated[moduleKey][actionKey] = checked;
 
   // Auto-check view if any write action is checked
-  if (checked && actionKey !== 'view') {
+  const hasView = moduleDefinitions.value.some(g => g.modules.some(m => m.key === moduleKey && m.actions.some(a => a.key === 'view')));
+  if (checked && actionKey !== 'view' && hasView) {
     updated[moduleKey]['view'] = true;
   }
   updateMatrix(updated);

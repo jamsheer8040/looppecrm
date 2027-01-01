@@ -4,6 +4,7 @@ const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { z } = require('zod');
 const { PrismaClient } = require('@prisma/client');
 const { allowedBranchIds } = require('../utils/branchScope');
+const { loadMoney } = require('../utils/branchCurrency');
 
 const prisma = new PrismaClient();
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -27,9 +28,11 @@ function createCrmServer({ user, permissions }) {
   const can = (module, action = 'view') => user.role === 'SUPER' || !!permissions?.[module]?.[action];
   const requirePermission = module => { if (!can(module)) throw { statusCode: 403, message: `Your CRM role cannot view ${module}` }; };
 
+  let codeFor = () => null; // base currency of a branch
   function tool(name, title, description, inputSchema, handler) {
     server.registerTool(name, { title, description, inputSchema, annotations: { ...READ_ONLY, title } }, async args => {
       try {
+        ({ codeFor } = await loadMoney(prisma));
         const result = await handler(args || {});
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 1) }] };
       } catch (err) {
@@ -48,14 +51,14 @@ function createCrmServer({ user, permissions }) {
 
   tool('list_branches', 'List branches', 'Lists the branches this CRM account can access, with their IDs for the branch parameter.', {}, async () => {
     const ids = allowedBranchIds(user);
-    return prisma.branch.findMany({ where: user.role === 'SUPER' ? {} : { id: { in: ids } }, select: { id: true, name: true, code: true }, orderBy: { name: 'asc' } });
+    return prisma.branch.findMany({ where: user.role === 'SUPER' ? {} : { id: { in: ids } }, select: { id: true, name: true, code: true }, orderBy: { name: 'asc' } }).then(list => list.map(b => ({ ...b, currency: codeFor(b.id) })));
   });
 
   tool('dashboard_summary', 'Dashboard summary', 'Headline CRM figures: lead counts by stage, deal pipeline by stage, order and revenue totals, sales performance.', { branch: branchArg }, async ({ branch }) => {
     requirePermission('dashboard');
     const summary = await require('../services/dashboard.service').getSummary(user, fakeReq(branch));
-    const { leads, deals, orders, pipeline, salesPerformance } = summary;
-    return { leads, deals, orders: orders && { ...orders, recentOrders: undefined }, pipeline, salesPerformance };
+    const { currency, leads, deals, orders, pipeline, salesPerformance } = summary;
+    return { currency, leads, deals, orders: orders && { ...orders, recentOrders: undefined }, pipeline, salesPerformance };
   });
 
   const leadRow = l => ({
@@ -92,7 +95,7 @@ function createCrmServer({ user, permissions }) {
       convertedOrder: l.convertedOrder ? pick(l.convertedOrder, ['id', 'orderNumber', 'createdAt']) : null,
       recentContacts: (l.followUps || []).slice(0, 15).map(f => ({ channel: f.channel, at: f.occurredAt, notes: f.notes, by: person(f.actor) })),
       stageHistory: (l.statusHistory || []).slice(0, 15).map(h => ({ from: h.fromStatus, to: h.toStatus, reason: h.reason, source: h.source, at: h.createdAt, by: person(h.actor) })),
-      deals: (l.deals || []).map(d => ({ id: d.id, title: d.title, status: d.status, stage: d.stage?.name, value: money(d.value), currency: d.currency }))
+      deals: (l.deals || []).map(d => ({ id: d.id, title: d.title, status: d.status, stage: d.stage?.name, value: money(d.value), currency: codeFor(d.branchId) }))
     };
   });
 
@@ -104,21 +107,21 @@ function createCrmServer({ user, permissions }) {
     requirePermission('deals');
     const result = await require('../services/deal.service').getDeals({ status, search: query, page, limit }, user, fakeReq(branch));
     const deals = result.deals || result.items || [];
-    return { deals: deals.map(d => ({ id: d.id, title: d.title, status: d.status, stage: d.stage?.name, value: money(d.value), currency: d.currency, probability: d.probability, expectedClose: day(d.expectedCloseDate), owner: person(d.owner), lead: d.lead?.company || null })), pagination: result.pagination };
+    return { deals: deals.map(d => ({ id: d.id, title: d.title, status: d.status, stage: d.stage?.name, value: money(d.value), currency: codeFor(d.branchId), probability: d.probability, expectedClose: day(d.expectedCloseDate), owner: person(d.owner), lead: d.lead?.company || null })), pagination: result.pagination };
   });
 
   tool('get_deal', 'Deal details', 'One deal with its stage, lead, quotations and tasks.', { deal_id: z.string().min(1).max(100) }, async ({ deal_id }) => {
     requirePermission('deals');
     const d = await require('../services/deal.service').getDealById(deal_id, user);
     return {
-      id: d.id, title: d.title, status: d.status, stage: d.stage?.name, value: money(d.value), currency: d.currency, probability: d.probability,
+      id: d.id, title: d.title, status: d.status, stage: d.stage?.name, value: money(d.value), currency: codeFor(d.branchId), probability: d.probability,
       expectedClose: day(d.expectedCloseDate), notes: d.notes, lead: d.lead ? { id: d.lead.id, name: d.lead.company, stage: d.lead.status } : null,
       quotes: (d.quote || []).map(q => ({ id: q.id, number: q.quoteNumber, status: q.status, total: money(q.totalAmount), sentAt: q.sentAt })),
       tasks: (d.task || []).map(t => ({ title: t.title, status: t.status, due: day(t.dueDate), assignedTo: person(t.assignedTo) }))
     };
   });
 
-  const quoteRow = q => ({ id: q.id, number: q.quoteNumber, status: q.status, sent: !!q.sentAt, sentAt: q.sentAt, total: money(q.totalAmount), currency: q.deal?.currency || null, deal: q.deal?.title || null, customer: q.lead?.customer?.name || q.lead?.company || [q.lead?.firstName, q.lead?.lastName].filter(Boolean).join(' ') || null, validUntil: day(q.validUntil), createdAt: q.createdAt, createdBy: q.createdBy?.name || null });
+  const quoteRow = q => ({ id: q.id, number: q.quoteNumber, status: q.status, sent: !!q.sentAt, sentAt: q.sentAt, total: money(q.totalAmount), currency: codeFor(q.branchId), ...(q.currency ? { customerCurrency: q.currency, customerTotal: money(q.currencyTotal), exchangeRate: money(q.exchangeRate) } : {}), deal: q.deal?.title || null, customer: q.lead?.customer?.name || q.lead?.company || [q.lead?.firstName, q.lead?.lastName].filter(Boolean).join(' ') || null, validUntil: day(q.validUntil), createdAt: q.createdAt, createdBy: q.createdBy?.name || null, assignedTo: person(q.assignedTo) });
 
   tool('list_quotes', 'List quotations', 'Quotations with status and whether staff marked them Sent.', {
     status: z.enum(['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'ACCEPTED', 'EXPIRED']).optional(),
@@ -138,7 +141,7 @@ function createCrmServer({ user, permissions }) {
       ? (q.sections || []).map(s => ({ section: s.title, total: money(s.sectionTotal), items: (s.items || []).map(i => ({ product: i.productName, qty: i.quantity, unitPrice: money(i.unitPrice), total: money(i.totalPrice) })) }))
       : (q.items || []).map(i => ({ product: i.productName, qty: i.quantity, unitPrice: money(i.unitPrice), total: money(i.totalPrice) }));
     return {
-      ...quoteRow(q), currency: q.deal?.currency || null, discountPercent: money(q.discountPercent), notes: q.notes, approvedBy: q.approvedBy?.name || null,
+      ...quoteRow(q), discountPercent: money(q.discountPercent), notes: q.notes, approvedBy: q.approvedBy?.name || null,
       sentBy: q.sentBy?.name || null, items,
       sharingHistory: (q.events || []).map(e => ({ type: e.type, channel: e.channel, note: e.note, at: e.createdAt, by: person(e.actor) })),
       salesOrders: (q.salesorder || []).map(o => ({ id: o.id, number: o.orderNumber, status: o.status }))
@@ -155,7 +158,7 @@ function createCrmServer({ user, permissions }) {
     const result = await require('../services/order.service').getOrders({ status, customerId: customer_id, page, limit }, user, fakeReq(branch));
     return { orders: result.orders.map(o => {
       const current = (o.executionStages || []).filter(s => s.status !== 'COMPLETED').sort((a, b) => a.order - b.order)[0];
-      return { id: o.id, number: o.orderNumber, status: o.status, customer: o.customer?.name, deal: o.deal?.title, currentStage: current?.name || null, total: financials ? money(o.totalAmount) : undefined, createdAt: o.createdAt };
+      return { id: o.id, number: o.orderNumber, status: o.status, customer: o.customer?.name, assignedTo: person(o.assignedTo), deal: o.deal?.title, currentStage: current?.name || null, total: financials ? money(o.totalAmount) : undefined, currency: financials ? codeFor(o.branchId) : undefined, createdAt: o.createdAt };
     }), pagination: result.pagination };
   });
 
@@ -164,8 +167,8 @@ function createCrmServer({ user, permissions }) {
     const financials = can('orders', 'view_financials');
     const o = await require('../services/order.service').getOrderById(order_id, user);
     return {
-      id: o.id, number: o.orderNumber, status: o.status, customer: o.customer?.name, deal: o.deal?.title, notes: o.notes, createdAt: o.createdAt,
-      total: financials ? money(o.totalAmount) : undefined,
+      id: o.id, number: o.orderNumber, status: o.status, customer: o.customer?.name, assignedTo: person(o.assignedTo), deal: o.deal?.title, notes: o.notes, createdAt: o.createdAt,
+      total: financials ? money(o.totalAmount) : undefined, currency: financials ? codeFor(o.branchId) : undefined,
       items: (o.items || []).map(i => ({ product: i.productName, qty: i.quantity, unitPrice: financials ? money(i.unitPrice) : undefined, total: financials ? money(i.totalPrice) : undefined })),
       stages: (o.executionStages || []).map(s => ({ name: s.name, status: s.status, order: s.order }))
     };
@@ -230,13 +233,14 @@ function createCrmServer({ user, permissions }) {
       breached: breached.items.map(ticketRow), atRisk: open.items.filter(t => t.sla === 'AT_RISK').slice(0, 20).map(ticketRow) };
   });
 
-  tool('contract_utilisation', 'AMC contract utilisation', 'AMC contracts with calls allowed / used / remaining, preventive visits done and overdue, and days left. Use status EXPIRING for renewals coming up.', {
+  tool('contract_utilisation', 'AMC contract utilisation', 'AMC contracts with remote and onsite support limits (CALLS, HOURS, SHARED = one call limit for both, or UNLIMITED) and what is used / remaining, preventive visits done and overdue, and days left. Use status EXPIRING for renewals coming up.', {
     status: z.enum(['ACTIVE', 'EXPIRING', 'DRAFT', 'EXPIRED', 'RENEWED', 'CANCELLED']).optional(), query: z.string().max(200).optional(), branch: branchArg, ...pageArgs
   }, async ({ status, query, branch, page = 1, limit = 20 }) => {
     requirePermission('contracts');
     const r = await require('../services/contract.service').listContracts({ status, search: query, page, limit }, user, fakeReq(branch));
     return { contracts: r.items.map(c => ({ id: c.id, number: c.contractNumber, title: c.title, customer: c.customer?.name, status: c.displayStatus, startDate: day(c.startDate), endDate: day(c.endDate),
-      daysLeft: c.daysLeft, callsAllowed: c.usage.callsAllowed, callsUsed: c.usage.callsUsed, callsOpen: c.usage.callsOpen, callsRemaining: c.usage.callsRemaining, billableCalls: c.usage.callsBillable,
+      daysLeft: c.daysLeft, callsUsed: c.usage.callsUsed, callsOpen: c.usage.callsOpen,
+      remote: pick(c.usage.remote, ['unit', 'allowed', 'used', 'open', 'remaining']), onsite: pick(c.usage.onsite, ['unit', 'allowed', 'used', 'open', 'remaining']), billableCalls: c.usage.callsBillable,
       preventiveVisits: { planned: c.usage.ppmPlanned, done: c.usage.ppmDone, overdue: c.usage.ppmOverdue }, owner: person(c.owner) })), pagination: r.pagination };
   });
 

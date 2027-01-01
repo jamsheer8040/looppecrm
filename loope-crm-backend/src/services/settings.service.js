@@ -1,5 +1,6 @@
 const { PrismaClient } = require('@prisma/client');
 const axios = require('axios');
+const { parseCurrencies } = require('../utils/branchCurrency');
 const prisma = new PrismaClient();
 
 /**
@@ -199,22 +200,43 @@ const getCurrencies = async () => {
     where: { key: 'SYSTEM_CURRENCIES' }
   });
 
-  if (!setting || !setting.value) {
-    // Return a default if none configured
-    return [{ code: 'AED', name: 'UAE Dirham', symbol: 'AED', isDefault: true }];
-  }
-
-  try {
-    return JSON.parse(setting.value);
-  } catch (err) {
-    return [{ code: 'AED', name: 'UAE Dirham', symbol: 'AED', isDefault: true }];
-  }
+  return parseCurrencies(setting?.value);
 };
 
 /**
  * Save System Currencies
  */
-const saveCurrencies = async (currencies) => {
+// rate: how much company currency one unit is worth. Without it a currency cannot be used on quotations.
+const cleanCurrencies = list => {
+  const bad = message => { throw { statusCode: 400, message }; };
+  if (!Array.isArray(list) || !list.length || list.length > 50) bad('Send the list of currencies');
+  const cleaned = list.map(c => {
+    const code = String(c?.code || '').trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(code)) bad('Use a three-letter currency code, such as USD');
+    const name = String(c.name || '').trim().slice(0, 60) || code;
+    const base = { code, name, symbol: String(c.symbol || '').trim().slice(0, 10) || code, isDefault: c.isDefault === true };
+    if (base.isDefault || c.rate === undefined || c.rate === null || c.rate === '') return base;
+    const rate = Number(c.rate);
+    if (!Number.isFinite(rate) || rate < 0.000001 || rate > 1000000) bad(`Enter a valid exchange rate for ${code}`);
+    return { ...base, rate: Math.round(rate * 1e8) / 1e8 };
+  });
+  if (new Set(cleaned.map(c => c.code)).size !== cleaned.length) bad('Each currency can be listed only once');
+  if (cleaned.filter(c => c.isDefault).length !== 1) bad('Choose one default currency');
+  return cleaned;
+};
+
+const saveCurrencies = async (input) => {
+  const currencies = cleanCurrencies(input);
+  const current = (await getCurrencies()).find(c => c.isDefault)?.code;
+  // Saved amounts are not converted, so changing the default would only put a wrong label on them.
+  if (current && currencies.find(c => c.isDefault).code !== current && (await prisma.quote.count() || await prisma.salesorder.count())) {
+    throw { statusCode: 409, message: `Your saved quotes and orders are in ${current}, so the default currency can't be changed. To quote in another currency, add it here with an exchange rate.` };
+  }
+  // Totals over all branches need a rate for every branch currency.
+  for (const branch of await prisma.branch.findMany({ where: { currency: { not: null } }, select: { name: true, currency: true } })) {
+    const own = currencies.find(c => c.code === branch.currency);
+    if (!own || !(own.isDefault || own.rate)) throw { statusCode: 409, message: `${branch.name} works in ${branch.currency}, so ${branch.currency} must stay in the list with an exchange rate.` };
+  }
   await prisma.settings.upsert({
     where: { key: 'SYSTEM_CURRENCIES' },
     update: { value: JSON.stringify(currencies) },

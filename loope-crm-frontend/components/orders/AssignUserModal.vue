@@ -84,10 +84,6 @@ const filteredUsers = computed(() => {
   return users.value.filter(u => u.name.toLowerCase().includes(search.value.toLowerCase()));
 });
 
-onMounted(() => {
-  fetchUsers();
-});
-
 const fetchUsers = async () => {
   loading.value = true;
   try {
@@ -110,6 +106,8 @@ const confirmAssignment = () => {
 watch(() => props.modelValue, (isOpen) => {
   if (isOpen) {
     selectedUserId.value = props.stage?.assignedToId || null;
+    // Only managers can read the staff list, so ask for it when the window opens, not with the order page.
+    if (!users.value.length) fetchUsers();
   }
 });
 </script>

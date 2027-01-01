@@ -118,12 +118,7 @@
           <!-- API Version -->
           <div class="space-y-2">
             <label class="text-sm font-bold text-crm-text">Graph API Version</label>
-            <select 
-              v-model="form.apiVersion" 
-              class="w-full bg-crm-raised/50 border border-crm-border rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-crm-accent outline-none"
-            >
-              <option v-for="v in ['v17.0', 'v18.0', 'v19.0', 'v20.0']" :key="v" :value="v">{{ v }}</option>
-            </select>
+            <UiSelect v-model="form.apiVersion" aria-label="API version" :options="['v17.0', 'v18.0', 'v19.0', 'v20.0'].map(v => ({ label: v, value: v }))" />
           </div>
         </div>
 

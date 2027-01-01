@@ -24,6 +24,7 @@
             <p v-if="t.parent" class="text-xs text-crm-muted mt-1">Merged into <NuxtLink :to="`/tickets/${t.parent.id}`" class="underline">{{ t.parent.ticketNumber }}</NuxtLink></p>
           </div>
           <div class="flex flex-wrap gap-2">
+            <UiFlag type="ticket" :id="t.id" :label="`${t.ticketNumber} · ${t.title}`" />
             <UiButton v-if="t.can.edit && !locked && !['RESOLVED'].includes(t.status)" size="sm" variant="secondary" data-schedule-visit-btn @click="openSchedule()">Schedule visit</UiButton>
             <UiButton v-for="s in actions" :key="s" size="sm" :variant="primaryNext === s ? 'primary' : 'secondary'" :data-move="s" @click="openMove(s)">{{ moveLabel(s) }}</UiButton>
             <UiButton v-if="t.can.edit && !locked && !t.external" size="sm" variant="ghost" @click="openEdit">Edit</UiButton>
@@ -95,10 +96,7 @@
                   <button type="button" class="px-3 py-1 rounded-md" :class="!internal ? 'bg-white shadow-sm text-crm-text' : 'text-crm-muted'" @click="internal = false">Reply</button>
                   <button type="button" class="px-3 py-1 rounded-md" :class="internal ? 'bg-white shadow-sm text-amber-700' : 'text-crm-muted'" data-internal @click="internal = true">Internal note</button>
                 </div>
-                <select v-if="canned.length" class="text-xs border border-crm-border rounded-lg px-2 py-1" @change="useCanned($event)">
-                  <option value="">Insert saved reply…</option>
-                  <option v-for="r in canned" :key="r.id" :value="r.id">{{ r.title }}</option>
-                </select>
+                <UiSelect v-if="canned.length" model-value="" size="xs" class="!w-48" placeholder="Insert saved reply…" aria-label="Insert saved reply" :options="canned.map(r => ({ label: r.title, value: r.id }))" @update:model-value="useCanned" />
               </div>
               <textarea v-model="body" rows="3" maxlength="10000" class="w-full border rounded-lg p-3 text-sm" :class="internal ? 'border-amber-300 bg-amber-50/40' : 'border-crm-border'" :placeholder="internal ? 'Visible to staff only' : 'Reply recorded on the ticket'" data-comment-body />
               <label v-if="t.chatThread && !internal" class="flex items-center gap-2 text-xs text-crm-text-secondary" data-send-whatsapp><input v-model="viaWhatsApp" type="checkbox" /> Also send to the customer on WhatsApp ({{ t.chatThread.phone }})</label>
@@ -300,7 +298,7 @@ async function sendComment() {
   } catch { /* toast shown by useApi; the same key makes a retry safe */ }
   finally { sending.value = false; }
 }
-function useCanned(e) { const r = canned.value.find(x => x.id === e.target.value); if (r) body.value = body.value ? `${body.value}\n${r.body}` : r.body; e.target.value = ''; }
+function useCanned(id) { const r = canned.value.find(x => x.id === id); if (r) body.value = body.value ? `${body.value}\n${r.body}` : r.body; }
 
 function openEdit() {
   const x = t.value;

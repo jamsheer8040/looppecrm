@@ -154,7 +154,7 @@
                 </p>
               </td>
               <td class="px-4 py-3 text-right whitespace-nowrap font-black text-crm-text tabular-nums">
-                {{ row.currency }} {{ formatMoney(row.unitCost) }}
+                {{ formatMoney(row.unitCost, row.currency) }}
               </td>
               <td class="px-4 py-3 text-xs text-crm-text-secondary max-w-xs">
                 <p v-if="row.quoteRef" class="font-semibold text-crm-text">Ref: {{ row.quoteRef }}</p>
@@ -280,7 +280,7 @@ async function load() {
 }
 
 const formatDate = v => v ? new Date(v).toLocaleDateString('en-GB', { timeZone: 'Asia/Dubai', day: '2-digit', month: 'short', year: 'numeric' }) : '—';
-const formatMoney = v => Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const formatMoney = (v, code) => useCurrencyStore().formatIn(code || 'AED', v);
 
 onMounted(load);
 onBeforeUnmount(() => clearTimeout(searchTimer));

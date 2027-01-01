@@ -19,11 +19,22 @@ router.get('/quotes/builder-settings', authenticate, async (req, res, next) => {
 router.put('/quotes/builder-settings', authenticate, async (req, res, next) => {
   try { return require('../utils/response').success(res, await require('../services/quoteBuilderSettings.service').saveUserSettings(req.user?.id, req.body), 'Quote structure settings saved'); } catch (err) { next(err); }
 });
+// The company VAT rate, so screens show the same totals as the quotation PDF.
+router.get('/quotes/vat-rate', authenticate, async (req, res, next) => {
+  try { return require('../utils/response').success(res, { vatRate: (await require('../services/companyProfile.service').getProfile()).vatRate }); } catch (err) { next(err); }
+});
 router.get('/quotes/supplier-options', authenticate, async (req, res, next) => {
   try { return require('../utils/response').success(res, await require('../services/supplierPriceQuote.service').listSupplierOptions(req.query, req.user, req)); } catch (err) { next(err); }
 });
 router.post('/quotes/suppliers', authenticate, async (req, res, next) => {
   try { return require('../utils/response').success(res, await require('../services/supplierPriceQuote.service').quickCreateSupplier(req.body, req.user), 'Supplier created', 201); } catch (err) { next(err); }
+});
+// The person a new deal or quotation starts with, shown on the forms.
+router.get('/quotes/default-owner', authenticate, async (req, res, next) => {
+  try {
+    const pick = k => (typeof req.query[k] === 'string' ? req.query[k] : undefined);
+    return require('../utils/response').success(res, await require('../services/quote.service').getDefaultOwner({ dealId: pick('dealId'), customerId: pick('customerId'), leadId: pick('leadId') }, req.user));
+  } catch (err) { next(err); }
 });
 router.get('/quotes/:id', authenticate, quoteController.getQuoteById);
 router.post('/quotes', authenticate, checkPermission('quotes', 'create'), async (req, res, next) => {
@@ -128,6 +139,10 @@ router.patch(
   authorize('ADMIN', 'MANAGER'),
   quoteController.recallQuote
 );
+
+router.patch('/quotes/:id/assignee', authenticate, checkPermission('quotes', 'edit'), async (req, res, next) => {
+  try { return require('../utils/response').success(res, await require('../services/quote.service').assignQuote(req.params.id, req.body?.assignedToId, req.user), 'Assigned person changed'); } catch (err) { next(err); }
+});
 
 router.delete('/quotes/:id', authenticate, quoteController.deleteQuote);
 

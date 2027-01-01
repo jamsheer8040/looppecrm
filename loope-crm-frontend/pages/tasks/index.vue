@@ -7,7 +7,7 @@
         <p class="text-crm-text-secondary mt-1">Manage your team objectives and client follow-ups.</p>
       </div>
 
-      <UiButton class="bg-crm-accent text-white" @click="showTaskModal = true">
+      <UiButton class="bg-crm-accent text-white" @click="editTask(null)">
         <template #leading><Plus class="w-4 h-4" /></template>
         New Task
       </UiButton>
@@ -78,12 +78,15 @@
         @complete="tasksStore.completeTask"
         @uncomplete="tasksStore.uncompleteTask"
         @delete="tasksStore.deleteTask"
+        editable
+        @edit="editTask"
        />
     </div>
 
     <!-- Modal -->
     <TasksTaskFormModal 
       v-model="showTaskModal" 
+      :task="editing"
       @saved="loadTasks"
     />
   </div>
@@ -100,6 +103,8 @@ const tasksStore = useTasksStore();
 const authStore = useAuthStore();
 
 const showTaskModal = ref(false);
+const editing = ref(null);
+const editTask = task => { editing.value = task; showTaskModal.value = true; };
 const filters = reactive({
   priority: 'ALL',
   status: 'ALL',

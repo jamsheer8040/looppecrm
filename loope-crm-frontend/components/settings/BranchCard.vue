@@ -77,7 +77,7 @@
 const currencyStore = useCurrencyStore();
 import { ExternalLink, Edit2, Trash2 } from 'lucide-vue-next';
 
-defineProps({
+const props = defineProps({
   branch: {
     type: Object,
     required: true
@@ -87,6 +87,6 @@ defineProps({
 defineEmits(['view', 'edit', 'delete']);
 
 const formatCurrency = (value) => {
-  return currencyStore.formatCurrency(value);
+  return currencyStore.formatCurrency(value, currencyStore.codeFor(props.branch.id));
 };
 </script>

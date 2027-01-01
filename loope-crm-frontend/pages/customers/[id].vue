@@ -39,6 +39,7 @@
 
       <!-- Header Action Shortcuts: +Lead, +Deal, +Quote, +Sales Order, +Document -->
       <div class="flex flex-wrap items-center gap-2">
+        <UiFlag type="customer" :id="customersStore.currentCustomer.id" :label="customersStore.currentCustomer.name" />
         <button
           v-if="customersStore.currentCustomer.status !== 'APPROVED'"
           @click="approveCurrentCustomer"
@@ -109,7 +110,9 @@
           <div class="p-3 bg-indigo-50/50 border border-indigo-100 rounded-xl space-y-1.5">
             <div class="flex items-center justify-between">
               <span class="text-[11px] font-bold text-crm-text uppercase tracking-wider">Account Manager (User)</span>
-              <button @click="showManagerModal = true" class="text-[11px] font-bold text-crm-accent hover:underline">
+              <span class="flex-1" />
+              <UiTakeButton v-if="!customersStore.currentCustomer.accountManager && canTake" type="customer" :id="customersStore.currentCustomer.id" class="mr-2" @taken="init" />
+              <button v-if="canAssignManager" @click="openManager" class="text-[11px] font-bold text-crm-accent hover:underline">
                 {{ customersStore.currentCustomer.accountManager ? 'Change' : 'Assign Manager' }}
               </button>
             </div>
@@ -119,6 +122,7 @@
                 {{ customersStore.currentCustomer.accountManager?.name || 'Unassigned (No Manager)' }}
               </span>
             </div>
+            <UiTransfer type="customer" :id="customersStore.currentCustomer.id" :owner-id="customersStore.currentCustomer.accountManager?.id" @changed="init" />
           </div>
 
           <div class="grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs pt-1">
@@ -239,7 +243,7 @@
               </div>
             </div>
             <div class="flex items-center gap-6">
-              <span class="text-sm font-black">{{ formatCurrency(quote.totalAmount) }}</span>
+              <UiVatAmount :amount="quote.totalAmount" :quote="quote" align="right" class="text-sm font-black" />
               <UiBadge :status="quote.status">{{ quote.status }}</UiBadge>
               <ChevronRight class="w-4 h-4 text-crm-muted" />
             </div>
@@ -269,7 +273,7 @@
               </div>
             </div>
             <div class="flex items-center gap-6">
-              <span class="text-sm font-black">{{ formatCurrency(order.totalAmount) }}</span>
+              <UiVatAmount :amount="order.totalAmount" :branch-id="order.branchId" align="right" class="text-sm font-black" />
               <UiBadge :status="order.status">{{ order.status }}</UiBadge>
               <ChevronRight class="w-4 h-4 text-crm-muted" />
             </div>
@@ -295,7 +299,7 @@
               </div>
               <div>
                 <p class="text-sm font-bold text-crm-text">{{ deal.title }}</p>
-                <p class="text-xs text-crm-muted mt-0.5">{{ deal.stage?.name }} • Assigned to {{ deal.owner?.name }}</p>
+                <p class="text-xs text-crm-muted mt-0.5">{{ deal.stage?.name }} • {{ deal.owner ? `Assigned to ${deal.owner.name}` : 'Unassigned' }}</p>
               </div>
             </div>
             <div class="flex items-center gap-6">
@@ -363,16 +367,16 @@
         <!-- Summary Cards -->
         <div v-if="statementData" class="grid grid-cols-1 sm:grid-cols-4 gap-4">
           <div class="bg-indigo-50/60 p-4 rounded-xl border border-indigo-100">
-            <p class="text-xs font-bold text-crm-muted uppercase tracking-wider">Total Invoiced</p>
-            <p class="text-2xl font-black text-crm-accent mt-1">{{ formatCurrency(statementData.summary?.totalInvoiced || 0) }}</p>
+            <p class="text-xs font-bold text-crm-muted uppercase tracking-wider">Total Invoiced (incl. VAT)</p>
+            <p class="text-2xl font-black text-crm-accent mt-1">{{ statementMoney(statementData.summary?.totalInvoiced || 0) }}</p>
           </div>
           <div class="bg-emerald-50/60 p-4 rounded-xl border border-emerald-100">
             <p class="text-xs font-bold text-crm-muted uppercase tracking-wider">Total Paid</p>
-            <p class="text-2xl font-black text-emerald-700 mt-1">{{ formatCurrency(statementData.summary?.totalPaid || 0) }}</p>
+            <p class="text-2xl font-black text-emerald-700 mt-1">{{ statementMoney(statementData.summary?.totalPaid || 0) }}</p>
           </div>
           <div class="bg-rose-50/60 p-4 rounded-xl border border-rose-100">
             <p class="text-xs font-bold text-crm-muted uppercase tracking-wider">Outstanding Balance</p>
-            <p class="text-2xl font-black text-rose-600 mt-1">{{ formatCurrency(statementData.summary?.outstandingBalance || 0) }}</p>
+            <p class="text-2xl font-black text-rose-600 mt-1">{{ statementMoney(statementData.summary?.outstandingBalance || 0) }}</p>
           </div>
           <div class="bg-crm-raised/50 p-4 rounded-xl border border-crm-border">
             <p class="text-xs font-bold text-crm-muted uppercase tracking-wider">Credit Limit / Terms</p>
@@ -399,9 +403,9 @@
                 <td class="px-4 py-3 font-semibold text-crm-text">{{ formatDate(t.date) }}</td>
                 <td class="px-4 py-3 font-bold text-crm-muted">{{ t.type }}</td>
                 <td class="px-4 py-3 font-bold text-crm-accent">{{ t.docNumber }}</td>
-                <td class="px-4 py-3 text-right font-bold text-crm-text">{{ formatCurrency(t.amount) }}</td>
-                <td class="px-4 py-3 text-right font-bold text-emerald-600">{{ formatCurrency(t.paidAmount) }}</td>
-                <td class="px-4 py-3 text-right font-bold text-rose-600">{{ formatCurrency(t.balance) }}</td>
+                <td class="px-4 py-3 text-right font-bold text-crm-text">{{ statementMoney(t.amount) }}</td>
+                <td class="px-4 py-3 text-right font-bold text-emerald-600">{{ statementMoney(t.paidAmount) }}</td>
+                <td class="px-4 py-3 text-right font-bold text-rose-600">{{ statementMoney(t.balance) }}</td>
                 <td class="px-4 py-3 text-center">
                   <span
                     :class="[
@@ -430,14 +434,7 @@
           </div>
 
           <div class="w-full sm:w-64">
-            <select
-              v-model="selectedAbstractProductId"
-              @change="loadProductAbstract"
-              class="w-full text-xs bg-white border border-crm-border rounded-xl px-3 py-2 font-bold text-crm-text focus:outline-none focus:border-crm-accent"
-            >
-              <option value="">All Products</option>
-              <option v-for="p in productsStore.products" :key="p.id" :value="p.id">{{ p.name }}</option>
-            </select>
+            <UiSelect v-model="selectedAbstractProductId" aria-label="Product" :options="[{ label: 'All Products', value: '' }, ...productsStore.products.map(p => ({ label: p.name, value: p.id }))]" @update:model-value="loadProductAbstract" />
           </div>
         </div>
 
@@ -566,11 +563,12 @@
     <!-- MODAL 1: Account Manager Assignment Modal -->
     <UiModal v-model="showManagerModal" title="Assign Account Manager (User)" size="md">
       <div class="space-y-4">
-        <p class="text-xs text-crm-muted">Select the team member (User) responsible for managing this customer account:</p>
+        <p class="text-xs text-crm-muted">Select the team member (User) responsible for managing this customer account. The customer's open leads follow this choice.</p>
         <UiSelect
           v-model="managerForm.accountManagerId"
           label="Account Manager"
-          :options="usersStore.users.map(u => ({ label: `${u.name} (${u.role})`, value: u.id }))"
+          :options="managerOptions"
+          placeholder="Select person"
         />
         <div class="flex justify-end gap-2 pt-4">
           <UiButton variant="ghost" @click="showManagerModal = false">Cancel</UiButton>
@@ -598,7 +596,7 @@
         </div>
         <div class="grid grid-cols-2 gap-4">
           <UiInput v-model="masterForm.paymentTerms" label="Payment Terms" placeholder="e.g. Net 30, COD, Net 60" />
-          <UiInput v-model.number="masterForm.creditLimit" type="number" label="Credit Limit ($)" placeholder="10000" />
+          <UiInput v-model.number="masterForm.creditLimit" type="number" :label="`Credit Limit (${currencyStore.codeFor(customersStore.currentCustomer?.branchId)})`" placeholder="10000" />
         </div>
         <div class="flex justify-end gap-2 pt-4">
           <UiButton variant="ghost" @click="showMasterEditModal = false">Cancel</UiButton>
@@ -637,7 +635,6 @@ const route = useRoute();
 const currencyStore = useCurrencyStore();
 const customersStore = useCustomersStore();
 const authStore = useAuthStore();
-const usersStore = useUsersStore();
 const productsStore = useProductsStore();
 const toast = useToast();
 
@@ -646,6 +643,18 @@ const activeTab = ref('quotes');
 // Modal controls & forms
 const showManagerModal = ref(false);
 const managerForm = ref({ accountManagerId: '' });
+const managers = ref([]);
+const { canTake } = useAssignees();
+const canAssignManager = computed(() => ['SUPER', 'ADMIN', 'MANAGER'].includes(authStore.user?.role) && authStore.hasPermission('leads', 'assign'));
+const managerOptions = computed(() => [{ label: 'Unassigned', value: UNASSIGNED }, ...managers.value.map(u => ({ label: u.name, value: u.id }))]);
+const openManager = async () => {
+  managerForm.value.accountManagerId = customersStore.currentCustomer?.accountManagerId || UNASSIGNED;
+  showManagerModal.value = true;
+  try {
+    const res = await useApi().get('/users', { limit: 200, status: 'ACTIVE' });
+    managers.value = (res?.data || res || []).filter(u => u.role !== 'EXTERNAL_ENGINEER');
+  } catch { managers.value = []; }
+};
 
 const showMasterEditModal = ref(false);
 const masterForm = ref({
@@ -663,7 +672,6 @@ const productAbstractData = ref(null);
 
 onMounted(() => {
   init();
-  usersStore.fetchUsers();
   productsStore.fetchProducts();
 });
 
@@ -688,13 +696,13 @@ const init = async () => {
 const saveManagerAssignment = async () => {
   try {
     await customersStore.updateCustomer(customersStore.currentCustomer.id, {
-      accountManagerId: managerForm.value.accountManagerId
+      accountManagerId: assigneeValue(managerForm.value.accountManagerId) ?? null
     });
     toast.showSuccess('Account manager updated successfully');
     showManagerModal.value = false;
     await customersStore.fetchCustomerById(customersStore.currentCustomer.id);
   } catch (err) {
-    toast.showError('Failed to assign account manager');
+    toast.showError(err.data?.message || err.response?._data?.message || 'Could not change the account manager');
   }
 };
 
@@ -709,6 +717,7 @@ const saveMasterDetails = async () => {
   }
 };
 
+const { money: statementMoney } = useVat(() => currencyStore.codeFor(customersStore.currentCustomer?.branchId));
 const loadStatement = async () => {
   if (!customersStore.currentCustomer) return;
   try {
@@ -777,6 +786,6 @@ const formatDate = (date) => {
 };
 
 const formatCurrency = (value) => {
-  return currencyStore.formatCurrency(value);
+  return currencyStore.formatCurrency(value, currencyStore.codeFor(customersStore.currentCustomer?.branchId));
 };
 </script>

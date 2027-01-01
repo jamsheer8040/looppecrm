@@ -293,7 +293,7 @@ onMounted(() => {
 });
 
 const formatCurrency = (value) => {
-  return currencyStore.formatCurrency(value);
+  return currencyStore.formatCurrency(value, currencyStore.codeFor(route.params.id));
 };
 
 const formatDate = (date) => {

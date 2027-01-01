@@ -17,7 +17,7 @@
           <div class="min-w-0 flex-1 space-y-1.5">
             <div class="flex items-center justify-between gap-2">
               <p class="text-[10px] font-black uppercase tracking-widest text-indigo-400">Quote for</p>
-              <span class="lg:hidden text-[10px] font-black uppercase tracking-widest text-indigo-500 bg-white border border-indigo-100 px-2 py-0.5 rounded-full shrink-0">{{ currency }}</span>
+              <span class="lg:hidden text-[10px] font-black uppercase tracking-widest text-indigo-500 bg-white border border-indigo-100 px-2 py-0.5 rounded-full shrink-0">{{ quoteCurrency }}</span>
             </div>
             <p v-if="props.dealId || props.deal?.title" class="text-xs font-bold text-crm-text truncate">{{ deal?.title || 'Linked Deal' }}</p>
             <p v-else-if="props.quoteId" class="text-xs font-bold text-crm-text truncate">{{ props.targetLabel || 'Customer / lead' }}</p>
@@ -147,9 +147,9 @@
         <div class="bg-white rounded-lg border border-indigo-100 p-2.5 min-w-0">
           <div class="hidden lg:flex items-center justify-between gap-2 mb-1.5">
             <p class="text-[10px] font-black uppercase tracking-widest text-indigo-400">Quote Details</p>
-            <span class="text-[10px] font-black uppercase tracking-widest text-indigo-500 bg-indigo-50 px-2 py-0.5 rounded-full shrink-0">{{ currency }}</span>
+            <span class="text-[10px] font-black uppercase tracking-widest text-indigo-500 bg-indigo-50 px-2 py-0.5 rounded-full shrink-0">{{ quoteCurrency }}</span>
           </div>
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <div>
               <label class="block text-[10px] font-black uppercase tracking-widest text-indigo-400 mb-1">Quote No. (Auto)</label>
               <input :value="quoteNumber || 'Auto'" readonly class="w-full bg-indigo-50/50 border border-indigo-100 rounded-lg px-2.5 py-1.5 text-xs font-bold text-crm-text cursor-default" data-quote-number />
@@ -161,6 +161,17 @@
             <div>
               <label class="block text-[10px] font-black uppercase tracking-widest text-indigo-400 mb-1">Valid Until</label>
               <input type="date" v-model="validUntil" class="w-full bg-white border border-crm-border rounded-lg px-2 py-1.5 text-xs font-semibold text-crm-text focus:outline-none focus:ring-2 focus:ring-indigo-100 focus:border-crm-accent" data-quote-valid-until />
+            </div>
+            <div data-quote-currency>
+              <label class="block text-[10px] font-black uppercase tracking-widest text-indigo-400 mb-1">Currency</label>
+              <UiSelect :model-value="quoteCurrency" size="xs" aria-label="Quotation currency" :options="currencyOptions" @update:model-value="changeCurrency" />
+            </div>
+            <p v-if="isForeign" class="col-span-2 sm:col-span-4 text-[11px] text-crm-muted" data-quote-rate>
+              {{ currencyStore.rateText(quoteCurrency, baseCurrency, rate) }}. Enter prices in {{ quoteCurrency }} and costs in {{ baseCurrency }}. The sales order will be in {{ baseCurrency }}.
+            </p>
+            <div v-if="!quoteId && assignees.isManager.value" class="col-span-2 sm:col-span-4" data-quote-assign>
+              <label class="block text-[10px] font-black uppercase tracking-widest text-indigo-400 mb-1">Assigned To</label>
+              <UiSelect v-model="assignedToId" size="xs" aria-label="Assigned to" :options="withOwner(assignees.options.value, usual)" />
             </div>
           </div>
         </div>
@@ -233,7 +244,9 @@
         </div>
         <QuotesQuoteItemsTable
           v-model:items="simpleItems"
-          :currency="currency"
+          :currency="quoteCurrency"
+          :base-currency="baseCurrency"
+          :rate="rate"
           :products="productsStore.products"
         />
       </div>
@@ -250,7 +263,9 @@
             :section="section"
             :index="idx"
             :total-sections="sections.length"
-            :currency="currency"
+            :currency="quoteCurrency"
+            :base-currency="baseCurrency"
+            :rate="rate"
             @update:section="updateSection(idx, $event)"
             @delete="deleteSection(idx)"
             @duplicate="duplicateSection(idx)"
@@ -278,14 +293,7 @@
                 <span>Payment Terms</span>
               </label>
               <div class="flex items-center gap-1 flex-1 min-w-0">
-                <select
-                  v-model="termsConfig.paymentTerms.value"
-                  :disabled="!termsConfig.paymentTerms.enabled"
-                  class="flex-1 min-w-0 bg-white border border-crm-border rounded-lg px-2 py-1 text-xs font-medium text-crm-text disabled:opacity-50 disabled:bg-crm-raised/40 focus:outline-none focus:ring-2 focus:ring-indigo-100 focus:border-crm-accent"
-                >
-                  <option value="">Select…</option>
-                  <option v-for="pt in paymentTermOptions" :key="pt" :value="pt">{{ pt }}</option>
-                </select>
+                <UiSelect v-model="termsConfig.paymentTerms.value" size="xs" class="flex-1 min-w-0" aria-label="Payment terms" :disabled="!termsConfig.paymentTerms.enabled" :options="[{ label: 'Select…', value: '' }, ...paymentTermOptions.map(pt => ({ label: pt, value: pt }))]" />
                 <button
                   v-if="termsConfig.paymentTerms.enabled"
                   type="button"
@@ -378,8 +386,9 @@
             </div>
           </div>
           <div class="text-right">
-            <span class="text-xs font-bold text-slate-300 mr-2">{{ currency }}</span>
-            <span class="text-xl font-black text-white tabular-nums">{{ formatCurrency(grandTotal) }}</span>
+            <span class="block text-xl font-black text-white tabular-nums" data-quote-total>{{ vatMoney(withVat(grandTotal)) }}</span>
+            <span class="block text-[10px] font-medium text-slate-300 tabular-nums">{{ vatRate === null ? 'before VAT' : `incl. ${vatRate}% VAT ${vatMoney(vatOf(grandTotal))}` }}</span>
+            <span v-if="isForeign" class="block text-[10px] font-medium text-slate-300 tabular-nums" data-quote-company-total>Order: {{ currencyStore.formatCurrency(baseTotal, baseCurrency, 2) }} before VAT</span>
           </div>
         </div>
 
@@ -399,9 +408,13 @@
             <span>Global Discount ({{ overallDiscount }}%)</span>
             <span class="tabular-nums">- {{ formatCurrency(discountAmount) }}</span>
           </div>
+          <div v-if="vatRate !== null" class="flex justify-between text-xs font-bold text-slate-200">
+            <span>VAT {{ vatRate }}%</span>
+            <span class="tabular-nums">{{ vatMoney(vatOf(grandTotal)) }}</span>
+          </div>
           <div class="flex justify-between text-base font-black text-white pt-1.5 border-t border-indigo-900">
-            <span>GRAND TOTAL</span>
-            <span class="tabular-nums">{{ currency }} {{ formatCurrency(grandTotal) }}</span>
+            <span>{{ vatRate === null ? 'TOTAL BEFORE VAT' : 'GRAND TOTAL' }}</span>
+            <span class="tabular-nums">{{ vatMoney(withVat(grandTotal)) }}</span>
           </div>
         </div>
       </div>
@@ -426,7 +439,7 @@
         <button class="px-5 py-2 text-sm font-bold text-crm-muted hover:text-crm-text transition-colors" @click="$emit('update:modelValue', false)">Cancel</button>
         <UiButton
           size="md"
-          class="bg-slate-100 hover:bg-slate-200 text-crm-text border-slate-200"
+          variant="secondary"
           :disabled="saving"
           @click="save"
         >
@@ -505,8 +518,8 @@
       </div>
 
       <div class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-crm-raised/60 border border-crm-border text-xs">
-        <span class="font-semibold text-crm-muted">Deal Value (from Quote Total)</span>
-        <span class="font-black text-crm-text">{{ formatCurrency(grandTotal) }}</span>
+        <span class="font-semibold text-crm-muted">Deal Value (quote total before VAT)</span>
+        <span class="font-black text-crm-text">{{ currencyStore.formatCurrency(baseTotal, baseCurrency) }}</span>
       </div>
 
       <p v-if="leadDealError" class="text-xs text-rose-600 font-medium bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">
@@ -527,7 +540,7 @@
   <QuotesSupplierCostMapModal
     v-model="showCostMapModal"
     :item="costMapItem"
-    :currency="currency"
+    :currency="baseCurrency"
     @save="onCostMapSaved"
   />
 </template>
@@ -540,12 +553,12 @@ import {
   Calendar, ChevronUp, ChevronDown, BriefcaseBusiness, Search, X, Check, Settings
 } from 'lucide-vue-next';
 import { useQuotesStore, newLid } from '@/stores/quotes.store';
+import { currencyDecimals, roundTo } from '@/stores/currency.store';
 
 const props = defineProps({
   modelValue: Boolean,
   dealId: { type: String, default: null },
   quoteId: { type: String, default: null },
-  currency: { type: String, default: 'AED' },
   deal: { type: Object, default: () => ({}) },
   // Prefill a quotation without a deal (e.g. from a customer page or a contract renewal).
   customerId: { type: String, default: null },
@@ -867,23 +880,29 @@ function formatRecipient(primary, fallback) {
   return { name, contact, address };
 }
 
+const chosenDeal = computed(() => props.deal?.id
+  ? props.deal
+  : (openDeals.value.find(item => item.id === selectedDealId.value)
+    || (selectedOption.value?.kind === 'DEAL' && selectedOption.value?.value === selectedDealId.value ? selectedOption.value?.raw : null)));
+const chosenRecord = computed(() => {
+  if (props.dealId || props.deal?.id || targetKind.value === 'DEAL') return chosenDeal.value;
+  const poolHit = targetKind.value === 'CUSTOMER'
+    ? customerPool.value.find(o => o.value === selectedTargetId.value)?.raw
+    : leadPool.value.find(o => o.value === selectedTargetId.value)?.raw;
+  return selectedOption.value?.raw || poolHit || prefilledTarget.value;
+});
+
 const quoteTo = computed(() => {
   if (props.quoteId) {
     const q = quotesStore.currentQuote;
     return q ? formatRecipient(q.lead?.customer || q.lead, q.lead) : null;
   }
   if (props.dealId || props.deal?.id || targetKind.value === 'DEAL') {
-    const d = props.deal?.id
-      ? props.deal
-      : (openDeals.value.find(item => item.id === selectedDealId.value)
-        || (selectedOption.value?.kind === 'DEAL' && selectedOption.value?.value === selectedDealId.value ? selectedOption.value?.raw : null));
+    const d = chosenDeal.value;
     if (!d) return null;
     return formatRecipient(d.lead?.customer || d.lead?.linkedCustomer || d.lead, d.lead);
   }
-  const poolHit = targetKind.value === 'CUSTOMER'
-    ? customerPool.value.find(o => o.value === selectedTargetId.value)?.raw
-    : leadPool.value.find(o => o.value === selectedTargetId.value)?.raw;
-  const hit = selectedOption.value?.raw || poolHit || prefilledTarget.value;
+  const hit = chosenRecord.value;
   if (!hit) return props.targetLabel ? { name: props.targetLabel, contact: '', address: '' } : null;
   return targetKind.value === 'CUSTOMER'
     ? formatRecipient(hit, hit.lead)
@@ -891,6 +910,20 @@ const quoteTo = computed(() => {
 });
 
 // REACTIVE STATE
+const assignees = useAssignees();
+let ownerTurn = 0;
+const assignedToId = ref(''); // new quotations only; '' = the customer's owner
+const usual = ref(null);
+watch(() => [targetKind.value, selectedTargetId.value, selectedDealId.value, props.dealId, props.deal?.id], async () => {
+  usual.value = null;
+  const dealId = props.dealId || props.deal?.id || (targetKind.value === 'DEAL' ? selectedDealId.value : '');
+  const key = dealId ? { dealId } : !selectedTargetId.value ? null : targetKind.value === 'CUSTOMER' ? { customerId: selectedTargetId.value } : { leadId: selectedTargetId.value };
+  if (props.quoteId || !key || !assignees.isManager.value) return;
+  const turn = ++ownerTurn;
+  const owner = await api.get('/quotes/default-owner', key).catch(() => null);
+  if (turn === ownerTurn) usual.value = owner;
+}, { immediate: true });
+onMounted(() => { if (!props.quoteId && assignees.isManager.value) assignees.load(); });
 const mode = ref('SIMPLE');
 const pendingMode = ref(null);
 const showConvertToast = ref(false);
@@ -945,6 +978,53 @@ const barExpanded = ref(false);
 const simpleItems = ref([]);
 const sections = ref([]);
 
+// Costs and the sales order are in the base currency of the branch the quotation will belong to: that of its deal, customer or lead.
+const savedBranchId = ref(''); // of the quotation being edited
+const targetBranchId = computed(() => savedBranchId.value || chosenRecord.value?.branchId || '');
+const baseCurrency = computed(() => currencyStore.codeFor(targetBranchId.value));
+// The currency the customer is quoted in. Prices on this form are in it.
+const chosenCurrency = ref(''); // '' = base currency
+const savedRate = ref(null); // the draft's own rate, used only if the currency is no longer in Settings
+const quoteCurrency = computed(() => chosenCurrency.value || baseCurrency.value);
+const isForeign = computed(() => quoteCurrency.value !== baseCurrency.value);
+// Base currency for one unit, as the server works it out.
+const rateOf = code => code === baseCurrency.value ? 1
+  : roundTo(currencyStore.rateOf(code) / (currencyStore.rateOf(baseCurrency.value) || Infinity), 8) || (savedRate.value?.code === code ? savedRate.value.rate : 0);
+const rate = computed(() => rateOf(quoteCurrency.value) || 1);
+const decimals = computed(() => currencyDecimals(quoteCurrency.value));
+const currencyOptions = computed(() => [...new Set([baseCurrency.value, ...currencyStore.currencies.map(c => c.code), quoteCurrency.value])]
+  .filter(code => rateOf(code)).map(code => ({ label: code, value: code })));
+
+// Prices already entered are converted, so the quotation keeps its value.
+function changeCurrency(code) {
+  if (!code || code === quoteCurrency.value) return;
+  const from = rate.value;
+  chosenCurrency.value = code === baseCurrency.value ? '' : code;
+  repriceFrom(from);
+}
+
+// from: base currency for one unit of the currency the prices were in. moveCost: when the base currency itself changed.
+function repriceFrom(from, moveCost = null) {
+  const converted = (record, key) => {
+    const shown = Number(record[key]) || 0;
+    // Start from the exact earlier price while it is unedited, so switching back and forth does not drift.
+    const price = !moveCost && record._base?.shown === shown ? record._base.price : shown * from;
+    const value = roundTo(price / rate.value, decimals.value);
+    return { ...record, [key]: value, _base: { price, shown: value }, ...(moveCost && 'unitCost' in record ? { unitCost: moveCost(record.unitCost) } : {}) };
+  };
+  simpleItems.value = simpleItems.value.map(it => converted(it, 'unitPrice'));
+  sections.value = sections.value.map(s => ({ ...converted(s, 'groupPrice'), _lid: newLid(), items: s.items.map(it => converted(it, 'unitPrice')) }));
+}
+
+// Choosing a customer of a branch with another currency: what is already entered is converted to it.
+watch(targetBranchId, (id, oldId) => {
+  const to = currencyStore.codeFor(id), was = currencyStore.codeFor(oldId);
+  if (to === was || props.quoteId) return;
+  const shown = chosenCurrency.value || was;
+  if (chosenCurrency.value === to) chosenCurrency.value = '';
+  repriceFrom(currencyStore.convert(1, shown, to), cost => roundTo(currencyStore.convert(cost, was, to), currencyDecimals(to)));
+});
+
 const mapLoadedCostMeta = (it) => ({
   costSource: it.costSource || null,
   supplierId: it.supplierId || null,
@@ -966,6 +1046,7 @@ const serializeCostMeta = (it) => ({
 onMounted(async () => {
   document.addEventListener('click', handleTargetClickOutside);
   quotesStore.fetchBuilderSettings();
+  const ratesLoaded = currencyStore.fetchCurrencies(); // an admin may have changed a rate
   productsStore.fetchProducts({ limit: 100 }); // Fetch master products
   api.get('/payment-terms').then(list => { if (Array.isArray(list)) paymentTermsList.value = list; }).catch(() => {});
   if (!props.dealId) {
@@ -989,9 +1070,13 @@ onMounted(async () => {
   }
   if (props.quoteId) {
 
-    await quotesStore.fetchQuoteById(props.quoteId);
+    await Promise.all([quotesStore.fetchQuoteById(props.quoteId), ratesLoaded]);
     const quote = quotesStore.currentQuote;
     if (quote) {
+      savedBranchId.value = quote.branchId || '';
+      chosenCurrency.value = quote.currency || '';
+      savedRate.value = quote.currency ? { code: quote.currency, rate: Number(quote.exchangeRate) } : null;
+      const priceOf = it => (quote.currency ? Number(it.currencyUnitPrice) : it.unitPrice);
       if (quote.mode === 'SIMPLE') {
         mode.value = 'SIMPLE';
         simpleItems.value = (quote.items || []).map(it => ({
@@ -1001,7 +1086,7 @@ onMounted(async () => {
           desc: it.description || '',
           qty: it.quantity,
           unitCost: it.unitCost,
-          unitPrice: it.unitPrice,
+          unitPrice: priceOf(it),
           disc: it.discountPercent,
           ...mapLoadedCostMeta(it)
         }));
@@ -1012,7 +1097,7 @@ onMounted(async () => {
           id: s.id,
           title: s.title,
           pricingMode: s.pricingMode,
-          groupPrice: Number(s.groupPrice) || 0,
+          groupPrice: Number(quote.currency ? s.currencyGroupPrice : s.groupPrice) || 0,
           showSubtotal: s.showSubtotal,
           collapsed: false,
           items: (s.items || []).map(it => ({
@@ -1022,13 +1107,13 @@ onMounted(async () => {
             desc: it.description || '',
             qty: it.quantity || 1,
             unitCost: it.unitCost || 0,
-            unitPrice: it.unitPrice || 0,
+            unitPrice: priceOf(it) || 0,
             disc: it.discountPercent || 0,
             ...mapLoadedCostMeta(it)
           }))
         }));
       }
-      overallDiscount.value = quote.discountPercent || 0;
+      overallDiscount.value = Number(quote.globalDiscount) || 0;
       quoteNumber.value = quote.quoteNumber || '';
       quoteDate.value = quote.createdAt ? quote.createdAt.slice(0, 10) : '';
       validUntil.value = quote.validUntil ? quote.validUntil.slice(0, 10) : '';
@@ -1206,7 +1291,8 @@ async function save() {
 
     payload = {
       mode: 'SIMPLE',
-      discountPercent: overallDiscount.value,
+      currency: quoteCurrency.value,
+      globalDiscount: overallDiscount.value || 0,
       quoteDate: quoteDate.value || undefined,
       validUntil: validUntil.value || null,
       notes: notes.value,
@@ -1226,7 +1312,8 @@ async function save() {
   } else {
     payload = {
       mode: 'SECTIONED',
-      discountPercent: overallDiscount.value,
+      currency: quoteCurrency.value,
+      globalDiscount: overallDiscount.value || 0,
       quoteDate: quoteDate.value || undefined,
       validUntil: validUntil.value || null,
       notes: notes.value,
@@ -1252,6 +1339,8 @@ async function save() {
       }))
     };
   }
+
+  if (!props.quoteId && assignees.isManager.value) payload.assignedToId = assigneeValue(assignedToId.value);
 
   try {
     let result;
@@ -1306,8 +1395,8 @@ async function confirmLeadDealAndSave() {
     const stageObj = (dealsStore.stages || []).find(s => s.id === leadDealForm.stageId);
     const dealPayload = {
       title: leadDealForm.title.trim(),
-      value: Number(grandTotal.value || 0),
-      currency: props.currency || 'AED',
+      value: Number(baseTotal.value || 0),
+      currency: baseCurrency.value,
       stageId: leadDealForm.stageId || undefined,
       probability: stageObj?.probability ?? 10,
       expectedCloseDate: new Date(leadDealForm.expectedCloseDate).toISOString()
@@ -1361,12 +1450,25 @@ const subtotal = computed(() => {
   }
 });
 
-const discountAmount = computed(() => subtotal.value * overallDiscount.value / 100);
-const grandTotal = computed(() => subtotal.value - discountAmount.value);
+// Discounted and rounded line by line, as the saved quotation does.
+const cents = v => roundTo(v, decimals.value);
+const itemNet = it => cents((it.qty || 1) * (isForeign.value ? cents(it.unitPrice) : it.unitPrice || 0) * (1 - (it.disc || 0) / 100));
+const pricedLines = computed(() => mode.value === 'SIMPLE'
+  ? simpleItems.value.map(itemNet)
+  : sections.value.flatMap(s => s.pricingMode === 'GROUP_PRICE' ? [cents(s.groupPrice)] : s.items.map(itemNet)));
+const grandTotal = computed(() => cents(pricedLines.value.reduce((sum, net) => sum + cents(net * (1 - (overallDiscount.value || 0) / 100)), 0)));
+// What the sales order will be, converted line by line as the server does.
+const baseTotal = computed(() => {
+  const cut = v => roundTo(v, currencyDecimals(baseCurrency.value));
+  return cut(pricedLines.value.reduce((sum, net) => sum + cut(cut(net * rate.value) * (1 - (overallDiscount.value || 0) / 100)), 0));
+});
+const discountAmount = computed(() => subtotal.value - grandTotal.value);
 
-const formatCurrency = (value) => {
-  return currencyStore.formatCurrency(value);
-};
+const { rate: vatRate, money: baseMoney } = useVat(baseCurrency);
+const vatOf = net => cents(Number(net || 0) * (vatRate.value || 0) / 100);
+const withVat = net => cents(Number(net || 0) + vatOf(net));
+const vatMoney = v => isForeign.value ? currencyStore.formatIn(quoteCurrency.value, v) : baseMoney(v);
+const formatCurrency = v => isForeign.value ? currencyStore.formatIn(quoteCurrency.value, v) : currencyStore.formatCurrency(v, baseCurrency.value);
 onUnmounted(() => {
   document.removeEventListener('click', handleTargetClickOutside);
   clearTimeout(targetTimer);

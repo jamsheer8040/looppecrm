@@ -25,6 +25,8 @@
         </div>
       </div>
 
+      <DashboardFlagCenter @changed="fetchData" />
+
       <!-- Engineer Summary Stats -->
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
         <UiStatCard 
@@ -178,12 +180,15 @@
             :label="stats?.period?.label"
             @change="onPeriodChange"
           />
-          <UiButton variant="secondary" size="sm" @click="fetchData" :loading="loading">
+          <UiButton variant="secondary" size="sm" @click="fetchData(); flagCenter?.load()" :loading="loading">
             <template #leading><RefreshCw class="w-3.5 h-3.5" /></template>
             Refresh
           </UiButton>
         </div>
       </div>
+
+      <!-- What needs this person, most important first -->
+      <DashboardFlagCenter ref="flagCenter" @changed="fetchData" />
 
       <!-- Stats Grid -->
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
@@ -235,7 +240,7 @@
             </div>
             <div v-else class="space-y-5 p-1 flex flex-col justify-between h-full">
               <!-- Total Sales & Margin Summary Grid -->
-              <div class="grid grid-cols-2 gap-3">
+              <div :class="['grid gap-3', salesPerf.marginVisible ? 'grid-cols-2' : 'grid-cols-1']">
                 <!-- Total Sales Revenue -->
                 <div class="p-3.5 rounded-xl bg-crm-bg border border-crm-border/60 hover:border-emerald-500/30 transition-all">
                   <p class="text-[10px] font-bold text-crm-muted uppercase tracking-wider mb-1">Total Sales Revenue</p>
@@ -245,15 +250,18 @@
                 </div>
 
                 <!-- Margin Earned & % -->
-                <div class="p-3.5 rounded-xl bg-crm-bg border border-crm-border/60 hover:border-indigo-500/30 transition-all">
+                <div v-if="salesPerf.marginVisible" class="p-3.5 rounded-xl bg-crm-bg border border-crm-border/60 hover:border-indigo-500/30 transition-all" data-margin>
                   <div class="flex items-center justify-between mb-1">
                     <p class="text-[10px] font-bold text-crm-muted uppercase tracking-wider">Margin Earned</p>
-                    <span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-500/10 text-indigo-500 border border-indigo-500/20">
+                    <span v-if="salesPerf.marginPercent !== null" class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-500/10 text-indigo-500 border border-indigo-500/20">
                       {{ salesPerf.marginPercent }}%
                     </span>
                   </div>
                   <p class="text-base sm:text-lg font-black text-crm-text tracking-tight truncate">
-                    {{ formatCurrency(salesPerf.marginEarned) }}
+                    {{ salesPerf.marginEarned === null ? (salesPerf.marginOrders ? 'Not known' : '—') : formatCurrency(salesPerf.marginEarned) }}
+                  </p>
+                  <p v-if="salesPerf.costedOrders < salesPerf.marginOrders" class="mt-1 text-[10px] text-crm-muted">
+                    {{ salesPerf.costedOrders ? `From ${salesPerf.costedOrders} of ${salesPerf.marginOrders} orders; the rest have costs missing` : 'Costs are missing on the quotes' }}
                   </p>
                 </div>
               </div>
@@ -302,7 +310,7 @@
                   <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block animate-ping"></span>
                   Live Financial Performance
                 </span>
-                <span class="font-semibold text-crm-text">Overall Margin: {{ salesPerf.marginPercent }}%</span>
+                <span v-if="salesPerf.marginVisible && salesPerf.marginPercent !== null" class="font-semibold text-crm-text">Overall Margin: {{ salesPerf.marginPercent }}%</span>
               </div>
             </div>
           </UiCard>
@@ -428,7 +436,7 @@
               <td class="py-4 px-5">
                 <UiBadge :status="getOrderStatusVariant(item.status)">{{ item.status }}</UiBadge>
               </td>
-              <td class="py-4 px-5 font-bold text-crm-text">{{ formatCurrency(item.totalAmount) }}</td>
+              <td class="py-4 px-5 font-bold text-crm-text"><UiVatAmount :amount="item.totalAmount" :branch-id="item.branchId" /></td>
               <td class="py-4 px-5 text-right">
                 <NuxtLink :to="`/orders/${item.id}`">
                   <UiButton variant="ghost" size="xs">
@@ -527,19 +535,17 @@ onMounted(() => {
   fetchData();
 });
 
+const flagCenter = ref(null);
 const salesPerf = computed(() => {
   if (stats.value?.salesPerformance) {
     return stats.value.salesPerformance;
   }
   const revenue = stats.value?.orders?.totalRevenue || 0;
-  const marginEarned = revenue > 0 ? Math.round(revenue * 0.28) : 0;
-  const marginPercent = revenue > 0 ? 28.0 : 0;
   const target = 100000;
   const targetAchievedPercent = target > 0 ? Math.min(Math.round((revenue / target) * 100), 100) : 0;
   return {
     totalRevenue: revenue,
-    marginEarned,
-    marginPercent,
+    marginVisible: false,
     target,
     achieved: revenue,
     targetAchievedPercent

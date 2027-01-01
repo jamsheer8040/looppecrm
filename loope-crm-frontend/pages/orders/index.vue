@@ -45,7 +45,7 @@
       />
       <UiStatCard 
         v-if="authStore.canViewFinancials"
-        label="Total Revenue" 
+        label="Revenue (before VAT)" 
         :value="formatCurrency(ordersStore.summary?.totalRevenue || 0)" 
         :icon="Banknote" 
         color="amber"
@@ -99,10 +99,13 @@
             <span class="text-xs text-crm-muted font-medium truncate max-w-[220px] block" :title="item.deal?.title || ''">{{ item.deal?.title || '-' }}</span>
           </td>
           <td class="py-4 px-5">
+            <span class="text-xs whitespace-nowrap" :class="item.assignedTo ? '' : 'text-crm-muted'">{{ item.assignedTo?.name || 'Unassigned' }}</span>
+          </td>
+          <td class="py-4 px-5">
             <OrdersOrderStatusBadge :status="item.status" />
           </td>
           <td v-if="authStore.canViewFinancials" class="py-4 px-5 text-right font-bold text-sm">
-            {{ formatCurrency(item.totalAmount) }}
+            <UiVatAmount :amount="item.totalAmount" :branch-id="item.branchId" align="right" />
           </td>
         </tr>
 
@@ -194,6 +197,7 @@ const columns = computed(() => {
     { key: 'orderNumber', label: 'Order #' },
     { key: 'customer', label: 'Customer' },
     { key: 'deal', label: 'Deal' },
+    { key: 'assignedTo', label: 'Assigned To' },
     { key: 'status', label: 'Status' }
   ];
   if (authStore.canViewFinancials) {

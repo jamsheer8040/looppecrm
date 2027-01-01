@@ -215,6 +215,20 @@
           type="number"
           disabled
         />
+        <div v-else-if="linkedManager && !canAssign" data-lead-manager>
+          <p class="block text-sm font-medium text-crm-text-secondary mb-1">Account Manager</p>
+          <p class="border border-crm-border bg-crm-raised rounded-lg px-3 py-2 text-sm text-crm-text">{{ linkedManager }}</p>
+          <p class="text-[11px] text-crm-muted mt-1">This customer's leads go to its account manager.</p>
+        </div>
+        <UiSelect
+          v-else-if="canAssign"
+          v-model="form.assignedToId"
+          label="Lead Owner"
+          :options="assigneeOptions"
+          :disabled="loading"
+          data-lead-assign
+        />
+        <p v-if="!lead && canAssign && linkedManager" class="text-[11px] text-crm-muted -mt-4 md:col-start-2">Choosing someone else also makes them this customer's account manager.</p>
       </div>
 
       <div class="space-y-1">
@@ -276,6 +290,23 @@ const toast = useToast();
 
 const loading = ref(false);
 const error = ref(null);
+// Managers can hand a new lead to someone in the branch; everyone else keeps their own leads.
+const canAssign = computed(() => ['SUPER', 'ADMIN', 'MANAGER'].includes(authStore.user?.role) && authStore.hasPermission('leads', 'assign'));
+const assignees = ref([]);
+const assigneeOptions = computed(() => [
+  // The first choice is what happens when nothing is picked: the customer's account manager, otherwise me.
+  { label: linkedManager.value ? `${linkedManager.value} (account manager)` : `Me (${authStore.user?.name || 'myself'})`, value: '' },
+  ...(linkedManager.value && linkedManager.value !== authStore.user?.name ? [{ label: `Me (${authStore.user?.name || 'myself'})`, value: authStore.user?.id }] : []),
+  { label: 'Unassigned', value: UNASSIGNED },
+  ...assignees.value.filter(u => u.id !== authStore.user?.id && u.name !== linkedManager.value && u.role !== 'EXTERNAL_ENGINEER').map(u => ({ label: u.name, value: u.id }))
+]);
+async function loadAssignees() {
+  if (!canAssign.value) return;
+  try {
+    const res = await api.get('/users', { limit: 200, status: 'ACTIVE' });
+    assignees.value = (res?.data || res || []).sort((a, b) => a.name.localeCompare(b.name));
+  } catch { assignees.value = []; }
+}
 const masterIndustries = ref([]);
 const masterSources = ref([]);
 
@@ -284,6 +315,7 @@ const matchSearching = ref(false);
 const matchSearched = ref(false);
 const matchResults = reactive({ customers: [], leads: [] });
 const linkedTarget = ref(null);
+const linkedManager = computed(() => (form.linkedCustomerId && linkedTarget.value?.accountManagerName) || '');
 const industryManual = ref(false);
 const autoIndustrySource = ref('');
 let matchTimer = null;
@@ -390,7 +422,8 @@ const loadPrefillCustomer = async () => {
         city: c.lead?.city || '',
         country: c.country || c.lead?.country || '',
         brandId: c.lead?.brandId || '',
-        brandName: c.lead?.brand?.name || ''
+        brandName: c.lead?.brand?.name || '',
+        accountManagerName: c.accountManager?.isActive ? c.accountManager.name : null
       });
     }
   } catch { /* user can still enter manually */ }
@@ -410,6 +443,7 @@ const loadMasters = async () => {
 };
 
 const form = reactive({
+  assignedToId: '', // new leads only; empty = the person creating it
   branchId: '',
   firstName: '',
   lastName: '',
@@ -444,6 +478,7 @@ const resetNewForm = () => {
   industryManual.value = false;
   autoIndustrySource.value = '';
   Object.assign(form, {
+    assignedToId: '',
     firstName: '',
     lastName: '',
     email: '',
@@ -474,12 +509,16 @@ watch(() => props.modelValue, (open) => {
   if (!props.lead) {
     clearLinkedTarget();
     resetNewForm();
+    loadAssignees();
     matchQuery.value = '';
     matchResults.customers = [];
     matchResults.leads = [];
     matchSearched.value = false;
     if (props.initialName) form.company = props.initialName;
     if (props.prefillCustomer?.id) loadPrefillCustomer();
+  } else {
+    // Reopening the same lead must not bring back edits that were cancelled.
+    fillFromLead(props.lead);
   }
 }, { immediate: true });
 
@@ -558,8 +597,7 @@ const statusOptions = computed(() =>
   props.lead ? [...ACTIVE_STATUS_OPTIONS, ...CLOSED_STATUS_OPTIONS] : ACTIVE_STATUS_OPTIONS
 );
 
-watch(() => props.lead, (newLead) => {
-  if (newLead) {
+function fillFromLead(newLead) {
     Object.assign(form, {
       firstName: newLead.firstName || '',
       lastName: newLead.lastName || '',
@@ -582,30 +620,11 @@ watch(() => props.lead, (newLead) => {
       score: newLead.score || 0,
       notes: newLead.notes || ''
     });
-  } else {
-    Object.assign(form, {
-      firstName: '',
-      lastName: '',
-      email: '',
-      phone: '',
-      company: '',
-      subject: '',
-      urgency: 'NORMAL',
-      linkedCustomerId: '',
-      parentLeadId: '',
-      brandId: '',
-      brandName: '',
-      industry: '',
-      city: '',
-      country: '',
-      source: 'MANUAL',
-      status: 'NEW',
-      nextFollowUpDate: '',
-      closureReason: '',
-      score: 0,
-      notes: ''
-    });
-  }
+}
+
+watch(() => props.lead, (newLead) => {
+  if (newLead) fillFromLead(newLead);
+  else resetNewForm();
 }, { immediate: true });
 
 
@@ -632,6 +651,7 @@ const handleSubmit = async () => {
     };
     delete payload.linkedCustomerId;
     delete payload.parentLeadId;
+    delete payload.assignedToId;
     let savedRecord = null;
     if (props.lead) {
       savedRecord = await leadsStore.updateLead(props.lead.id, { ...payload, expectedRevision: props.lead.revision });
@@ -639,6 +659,7 @@ const handleSubmit = async () => {
     } else {
       if (form.linkedCustomerId) payload.linkedCustomerId = form.linkedCustomerId;
       if (form.parentLeadId) payload.parentLeadId = form.parentLeadId;
+      if (canAssign.value && form.assignedToId) payload.assignedToId = assigneeValue(form.assignedToId);
       form.branchId = branchesStore.activeBranchId || undefined;
       savedRecord = await leadsStore.createLead({ ...payload, branchId: form.branchId });
       toast.showSuccess('Lead created successfully');

@@ -48,9 +48,9 @@
             </span>
           </div>
 
-          <div v-if="task.user" class="flex items-center gap-1.5 text-crm-muted">
-             <UiAvatar :name="task.user.name" size="xs" />
-             <span class="text-[10px] font-bold uppercase tracking-tight">{{ task.user.name }}</span>
+          <div class="flex items-center gap-1.5 text-crm-muted">
+             <UiAvatar :name="task.assignedTo?.name || 'Unassigned'" size="xs" />
+             <span class="text-[10px] font-bold uppercase tracking-tight">{{ task.assignedTo?.name || 'Unassigned' }}</span>
           </div>
         </div>
       </div>
@@ -58,6 +58,8 @@
 
     <!-- Actions -->
     <div class="flex items-center gap-2 ml-4">
+      <UiFlag v-if="task.status !== 'DONE'" type="task" icon :id="task.id" :label="task.title" />
+      <UiButton v-if="editable" variant="ghost" size="xs" class="text-crm-muted" @click.stop="$emit('edit', task)">Edit</UiButton>
       <UiButton variant="ghost" size="xs" class="opacity-0 group-hover:opacity-100 text-crm-muted hover:text-crm-danger" @click.stop="$emit('delete', task.id)">
         <Trash2 class="w-4 h-4" />
       </UiButton>
@@ -74,10 +76,11 @@ const props = defineProps({
   task: {
     type: Object,
     required: true
-  }
+  },
+  editable: Boolean
 });
 
-const emit = defineEmits(['complete', 'uncomplete', 'delete']);
+const emit = defineEmits(['complete', 'uncomplete', 'delete', 'edit']);
 
 const handleToggle = () => {
   if (props.task.status === 'DONE') {

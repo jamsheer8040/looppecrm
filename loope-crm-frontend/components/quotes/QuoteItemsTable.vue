@@ -41,6 +41,7 @@
                 :products="products"
                 placeholder="Item name..."
                 custom-class="w-full bg-transparent border-0 outline-none focus:ring-0 text-sm font-bold px-2.5 py-2 placeholder:font-normal placeholder:text-crm-muted"
+                @update:model-value="emitUpdate"
                 @select="match => handleProductSelect(item, match)"
               />
 
@@ -78,11 +79,11 @@
                   <span v-else-if="item.costSource === 'SUPPLIER'" class="max-w-[56px] truncate">{{ item.supplierName || 'Supplier' }}</span>
                   <span v-else>Map</span>
                 </button>
-                <span class="text-[10px] text-crm-muted font-bold shrink-0">{{ currency }}</span>
+                <span class="text-[10px] text-crm-muted font-bold shrink-0">{{ costCurrency }}</span>
                 <input
                   v-model.number="item.unitCost"
                   type="number"
-                  step="0.01"
+                  :step="10 ** -currencyDecimals(costCurrency)"
                   class="w-full min-w-0 bg-transparent border-0 outline-none focus:ring-0 text-sm text-right p-0 tabular-nums"
                   @input="emitUpdate"
                 />
@@ -93,7 +94,7 @@
                 <input
                   v-model.number="item.unitPrice"
                   type="number"
-                  step="0.01"
+                  :step="10 ** -decimals"
                   class="w-full min-w-0 bg-transparent border-0 outline-none focus:ring-0 text-sm text-right p-0 font-bold tabular-nums"
                   @input="emitUpdate"
                 />
@@ -151,7 +152,7 @@
       v-if="!injectedCostMapper"
       v-model="localCostMapOpen"
       :item="localCostMapItem"
-      :currency="currency"
+      :currency="costCurrency"
       @save="applyLocalCostMap"
     />
   </div>
@@ -162,8 +163,12 @@ import draggable from 'vuedraggable';
 import { GripVertical, Trash2, Plus, Building2, UserCheck, Tag } from 'lucide-vue-next';
 import { ref, computed, watch, inject } from 'vue';
 import { useQuotesStore } from '@/stores/quotes.store';
+import { currencyDecimals, roundTo } from '@/stores/currency.store';
 
 const quotesStore = useQuotesStore();
+const currencyStore = useCurrencyStore();
+const costCurrency = computed(() => props.baseCurrency || currencyStore.currencyCode);
+const decimals = computed(() => currencyDecimals(props.currency));
 
 const HEADER_CLASSES = {
   index: 'border-b border-r border-crm-border px-2 py-2.5 w-9 text-center',
@@ -171,9 +176,9 @@ const HEADER_CLASSES = {
   desc: 'border-b border-r border-crm-border px-2.5 py-2.5 min-w-[200px]',
   qty: 'border-b border-r border-crm-border px-2 py-2.5 w-20 text-center',
   unitCost: 'border-b border-r border-crm-border px-2.5 py-2.5 w-44 min-w-[170px] text-right',
-  unitPrice: 'border-b border-r border-crm-border px-2.5 py-2.5 w-32 text-right',
+  unitPrice: 'border-b border-r border-crm-border px-2.5 py-2.5 w-36 min-w-[136px] text-right',
   disc: 'border-b border-r border-crm-border px-2 py-2.5 w-20 text-center',
-  total: 'border-b border-r border-crm-border px-2.5 py-2.5 w-32 text-right',
+  total: 'border-b border-r border-crm-border px-2.5 py-2.5 w-32 min-w-[112px] text-right',
   margin: 'border-b border-r border-crm-border px-2 py-2.5 w-24 text-right'
 };
 
@@ -201,6 +206,9 @@ const cellClass = (key) => CELL_CLASSES[key] || EDITABLE_CELL_BASE;
 const props = defineProps({
   items: { type: Array, required: true },
   currency: { type: String, default: 'AED' },
+  // The currency of the quotation's branch, which costs are in, and how much of it one unit of `currency` is.
+  baseCurrency: { type: String, default: '' },
+  rate: { type: Number, default: 1 },
   products: { type: Array, default: () => [] }
 });
 
@@ -295,7 +303,7 @@ const calculateTotal = (item) => {
 };
 
 const calculateMargin = (item) => {
-  const price = Number(item.unitPrice) || 0;
+  const price = (Number(item.unitPrice) || 0) * props.rate;
   const cost = Number(item.unitCost) || 0;
   const disc = Number(item.disc) || 0;
   const discountedPrice = price * (1 - disc / 100);
@@ -315,7 +323,7 @@ const onMarginInput = (item, e) => {
   const discFactor = 1 - (Number(item.disc) || 0) / 100;
   if (!Number.isFinite(m) || m >= 100 || discFactor <= 0) return;
   const discountedPrice = cost / (1 - m / 100);
-  item.unitPrice = Math.max(0, Math.round((discountedPrice / discFactor) * 100) / 100);
+  item.unitPrice = Math.max(0, roundTo(discountedPrice / discFactor / props.rate, decimals.value));
   emitUpdate();
 };
 
@@ -326,13 +334,16 @@ const getMarginClass = (margin) => {
 };
 
 const formatNumber = (num) => {
-  return new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(num);
+  return new Intl.NumberFormat('en-US', { minimumFractionDigits: decimals.value, maximumFractionDigits: decimals.value }).format(num);
 };
 
 const handleProductSelect = (item, product) => {
   item.desc = product.description || '';
-  item.unitPrice = Number(product.unitPrice);
-  item.unitCost = Number(product.unitCost);
+  // A product can be from another branch, with its own currency.
+  const inBase = value => currencyStore.convert(value, currencyStore.codeFor(product.branchId), costCurrency.value);
+  item.unitPrice = roundTo(inBase(product.unitPrice) / props.rate, decimals.value);
+  item._base = { price: inBase(product.unitPrice), shown: item.unitPrice }; // exact price, for a later change of currency
+  item.unitCost = roundTo(inBase(product.unitCost), currencyDecimals(costCurrency.value));
   emitUpdate();
 };
 

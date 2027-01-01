@@ -4,6 +4,7 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { branchFilter, assertBranchAccess, allowedBranchIds } = require('../utils/branchScope');
+const { loadMoney } = require('../utils/branchCurrency');
 const { getUserPermissions } = require('./privilege.service');
 const settingsService = require('./ticketSettings.service');
 const { slaDates, slaState, businessMinutesBetween, addBusinessMinutes, CLOSED_STATES } = require('../utils/ticketSla');
@@ -208,55 +209,25 @@ async function nextNumber(tx, now) {
 
 const CREATE_FIELDS = ['type', 'title', 'description', 'priority', 'category', 'source', 'customerId', 'leadId', 'dealId', 'salesOrderId', 'pocId',
   'productId', 'serialNumber', 'siteAddress', 'contactName', 'contactPhone', 'contactEmail', 'assignedToId', 'isBillable', 'contractId', 'contractAssetId', 'callMode', 'overLimit', 'chatThreadId'];
-const OPEN_FOR_ALLOWANCE = ['NEW', 'ASSIGNED', 'SCHEDULED', 'IN_PROGRESS', 'ON_HOLD', 'REOPENED'];
+
+async function extraRate(contract) {
+  const money = await loadMoney(prisma);
+  return `${money.codeFor(contract.branchId)} ${Number(contract.extraCallRate).toFixed(money.decimalsFor(contract.branchId))}`;
+}
 
 // Calls beyond a contract's allowance need a decision: bill them, or a manager override.
 async function allowance(contract, input, user) {
-  const mode = input.callMode === 'ONSITE' ? 'ONSITE' : 'REMOTE';
-  const unit = mode === 'ONSITE' ? (contract.onsiteCallUnit || 'UNLIMITED') : (contract.remoteCallUnit || 'UNLIMITED');
-  const limitRaw = mode === 'ONSITE' ? contract.onsiteCallsLimit : contract.remoteCallsLimit;
-  const rate = contract.extraCallRate != null ? ` at the extra-call rate ${Number(contract.extraCallRate).toFixed(2)}` : '';
-
-  if (unit === 'CALLS' && limitRaw != null) {
-    const limit = Number(limitRaw);
-    const [used, open] = await Promise.all([
-      prisma.amcusage.count({ where: { contractId: contract.id, kind: 'CALL', callMode: mode, billable: false } }),
-      prisma.ticket.count({ where: { contractId: contract.id, type: 'AMC_CALL', callMode: mode, isBillable: false, status: { in: OPEN_FOR_ALLOWANCE } } })
-    ]);
-    if (used + open < limit) return { billable: false, note: null };
-    if (input.overLimit === 'BILLABLE') return { billable: true, note: `${mode.toLowerCase()} allowance used (${used + open}/${limit} calls); billable call${rate}` };
-    if (input.overLimit === 'OVERRIDE') {
-      await require('./contract.service').rules(user, 'override');
-      return { billable: false, note: `${mode.toLowerCase()} allowance used (${used + open}/${limit} calls); covered by override` };
-    }
-    fail(`All ${limit} ${mode.toLowerCase()} calls on this contract are used or booked. Mark this call billable${rate}, or ask a manager to override.`, 409, { code: 'ALLOWANCE_USED' });
-  }
-
-  if (unit === 'HOURS' && limitRaw != null) {
-    const limit = Number(limitRaw);
-    const rows = await prisma.amcusage.findMany({ where: { contractId: contract.id, kind: 'CALL', callMode: mode, billable: false }, select: { hoursUsed: true } });
-    const usedHours = rows.reduce((sum, r) => sum + Number(r.hoursUsed || 0), 0);
-    if (usedHours < limit) return { billable: false, note: null };
-    if (input.overLimit === 'BILLABLE') return { billable: true, note: `${mode.toLowerCase()} hours used (${usedHours.toFixed(1)}/${limit}h); billable call${rate}` };
-    if (input.overLimit === 'OVERRIDE') {
-      await require('./contract.service').rules(user, 'override');
-      return { billable: false, note: `${mode.toLowerCase()} hours used (${usedHours.toFixed(1)}/${limit}h); covered by override` };
-    }
-    fail(`All ${limit} ${mode.toLowerCase()} hours on this contract are used. Mark this call billable${rate}, or ask a manager to override.`, 409, { code: 'ALLOWANCE_USED' });
-  }
-
-  if (contract.callsAllowed == null) return { billable: false, note: null };
-  const [used, open] = await Promise.all([
-    prisma.amcusage.count({ where: { contractId: contract.id, kind: 'CALL', billable: false } }),
-    prisma.ticket.count({ where: { contractId: contract.id, type: 'AMC_CALL', isBillable: false, status: { in: OPEN_FOR_ALLOWANCE } } })
-  ]);
-  if (used + open < contract.callsAllowed) return { billable: false, note: null };
-  if (input.overLimit === 'BILLABLE') return { billable: true, note: `Allowance used (${used + open}/${contract.callsAllowed}); billable call${rate}` };
+  const contractService = require('./contract.service');
+  const over = require('../utils/amc').overAllowance(contract, await contractService.usageFor(contract.id), input.callMode);
+  if (!over) return { billable: false, note: null };
+  const rate = contract.extraCallRate != null ? ` at the extra-call rate ${await extraRate(contract)}` : '';
+  const used = `Included ${over.label} used (${over.used}/${over.allowed})`;
+  if (input.overLimit === 'BILLABLE') return { billable: true, note: `${used}; billable call${rate}` };
   if (input.overLimit === 'OVERRIDE') {
-    await require('./contract.service').rules(user, 'override');
-    return { billable: false, note: `Allowance used (${used + open}/${contract.callsAllowed}); covered by override` };
+    await contractService.rules(user, 'override');
+    return { billable: false, note: `${used}; covered by override` };
   }
-  fail(`All ${contract.callsAllowed} calls on this contract are used or booked. Mark this call billable${rate}, or ask a manager to override.`, 409, { code: 'ALLOWANCE_USED' });
+  fail(`All ${over.allowed} ${over.label} on this contract are used${over.unit === 'HOURS' ? '' : ' or booked'}. Mark this call billable${rate}, or ask a manager to override.`, 409, { code: 'ALLOWANCE_USED' });
 }
 
 async function createTicket(input, user) {
@@ -692,7 +663,7 @@ async function recordUsage(ticket, now = new Date(), resolvedHours = null) {
   const claimed = await prisma.amccontract.updateMany({ where: { id: contract.id, usageAlertSentAt: null }, data: { usageAlertSentAt: now } });
   if (!claimed.count) return;
   await prisma.amcevent.create({ data: { contractId: contract.id, kind: 'USAGE_ALERT', message: alertMsg } });
-  const people = new Set([contract.ownerId, ...(await managersFor(contract.branchId))]);
+  const people = new Set([contract.ownerId, ...(await managersFor(contract.branchId))].filter(Boolean));
   for (const u of people) await notifyRef(u, 'AMC allowance nearly used', `${contract.contractNumber} · ${alertMsg}`, contract.id, 'CONTRACT');
 }
 
@@ -720,7 +691,7 @@ async function createPpmTicket(visit, contract, actor = null) {
           ticketNumber: await nextNumber(tx, now), type: 'PPM', title: `Preventive visit ${visit.visitNo} of ${total} · ${contract.title}`.slice(0, 200), priority, source: 'AUTO',
           status: assignedToId ? 'ASSIGNED' : 'NEW', branchId: contract.branchId, customerId: contract.customerId, leadId: customer?.leadId || null, contractId: contract.id,
           siteAddress: contract.siteAddress || customer?.shippingAddress || null, contactName: contract.siteContactName || customer?.name || null, contactPhone: contract.siteContactPhone || customer?.phone || null,
-          contactEmail: customer?.email || null, assignedToId, createdById: actor?.id || contract.ownerId, ...due,
+          contactEmail: customer?.email || null, assignedToId, createdById: actor?.id || contract.ownerId || contract.createdById, ...due,
           description: `Planned preventive maintenance due ${visit.dueDate.toISOString().slice(0, 10)} under ${contract.contractNumber}.`,
           events: { create: [{ actorId: actor?.id || null, kind: 'CREATED', message: actor ? 'Preventive visit ticket created from the contract schedule' : 'Preventive visit ticket created automatically from the contract schedule' }] } } });
         const claimed = await tx.amcschedule.updateMany({ where: { id: visit.id, ticketId: null }, data: { ticketId: t.id } });
@@ -764,6 +735,7 @@ async function notifyRef(userId, title, message, referenceId, referenceType) {
 }
 
 module.exports = {
+  allowance, extraRate,
   rules, ownScope, getTicket, listTickets, stats, createTicket, updateTicket, assignTicket, changeStatus, addComment, mergeTicket,
   assignees, canWorkTicket, listCannedReplies, createCannedReply, updateCannedReply, deleteCannedReply, notify, notifyRef, managersFor,
   createPpmTicket, recordUsage, slaConfig, moveTicket, forViewer, warrantyFor, load, nextNumber,

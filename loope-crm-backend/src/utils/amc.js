@@ -25,10 +25,15 @@ function renewalPeriod(start, end) {
   return { startDate: key(next), endDate: key(next.getTime() + length * DAY) };
 }
 
-function modeUsage(unit = 'UNLIMITED', limitRaw = null, callsUsed = 0, hoursUsed = 0, openCount = 0) {
+function modeUsage(unit = 'UNLIMITED', limitRaw = null, callsUsed = 0, hoursUsed = 0, openCount = 0, shared = null) {
   const hrs = Number(Number(hoursUsed || 0).toFixed(2));
+  // Without its own limit, a mode uses the contract's shared call limit (older contracts), if there is one.
+  if (unit === 'UNLIMITED' || limitRaw == null) {
+    if (shared) return { unit: 'SHARED', allowed: shared.allowed, used: shared.used, callsUsed, hoursUsed: hrs, open: shared.open, remaining: shared.remaining, percent: shared.percent };
+    unit = 'UNLIMITED';
+  }
   if (unit === 'CALLS') {
-    const allowed = limitRaw == null ? 0 : Number(limitRaw);
+    const allowed = Number(limitRaw);
     return {
       unit: 'CALLS',
       allowed,
@@ -41,7 +46,7 @@ function modeUsage(unit = 'UNLIMITED', limitRaw = null, callsUsed = 0, hoursUsed
     };
   }
   if (unit === 'HOURS') {
-    const allowed = limitRaw == null ? 0 : Number(limitRaw);
+    const allowed = Number(limitRaw);
     return {
       unit: 'HOURS',
       allowed,
@@ -71,17 +76,29 @@ function usageSummary(contract, { callsUsed = 0, callsOpen = 0, callsBillable = 
   const allowed = contract.callsAllowed;
   const ppmDone = schedule.filter(v => v.doneAt).length;
   const ppmOverdue = schedule.filter(v => !v.doneAt && key(v.dueDate) < today).length;
-  const remote = modeUsage(contract.remoteCallUnit || 'UNLIMITED', contract.remoteCallsLimit, remoteCallsUsed, remoteHoursUsed, remoteOpen);
-  const onsite = modeUsage(contract.onsiteCallUnit || 'UNLIMITED', contract.onsiteCallsLimit, onsiteCallsUsed, onsiteHoursUsed, onsiteOpen);
+  const callsRemaining = allowed == null ? null : Math.max(0, allowed - callsUsed - callsOpen);
+  const callsPercent = allowed ? Math.min(100, Math.round((callsUsed + callsOpen) * 100 / allowed)) : null;
+  const shared = allowed == null ? null : { allowed, used: callsUsed, open: callsOpen, remaining: callsRemaining, percent: callsPercent };
+  const remote = modeUsage(contract.remoteCallUnit || 'UNLIMITED', contract.remoteCallsLimit, remoteCallsUsed, remoteHoursUsed, remoteOpen, shared);
+  const onsite = modeUsage(contract.onsiteCallUnit || 'UNLIMITED', contract.onsiteCallsLimit, onsiteCallsUsed, onsiteHoursUsed, onsiteOpen, shared);
+  const percents = [remote.percent, onsite.percent].filter(v => v != null);
   return {
-    callsAllowed: allowed, callsUsed, callsOpen, callsBillable,
-    callsRemaining: allowed == null ? null : Math.max(0, allowed - callsUsed - callsOpen),
-    callsPercent: allowed ? Math.min(100, Math.round((callsUsed + callsOpen) * 100 / allowed)) : null,
+    callsAllowed: allowed, callsUsed, callsOpen, callsBillable, callsRemaining, callsPercent,
+    limitPercent: percents.length ? Math.max(...percents) : null, // the limit closest to running out
     remote,
     onsite,
     ppmPlanned: schedule.length, ppmDone, ppmOverdue,
     ppmUpcoming: schedule.length - ppmDone - ppmOverdue
   };
+}
+
+// The limit that a new remote or onsite call would go over, or null when the call is still included.
+function overAllowance(contract, usage, callMode) {
+  const mode = callMode === 'ONSITE' ? 'ONSITE' : 'REMOTE';
+  const m = usageSummary(contract, usage)[mode === 'ONSITE' ? 'onsite' : 'remote'];
+  if (m.unit === 'UNLIMITED' || m.remaining > 0) return null;
+  const label = m.unit === 'SHARED' ? 'calls' : `${mode.toLowerCase()} ${m.unit === 'HOURS' ? 'hours' : 'calls'}`;
+  return { mode, unit: m.unit, allowed: m.allowed, used: m.unit === 'HOURS' ? m.used : m.used + m.open, label };
 }
 
 // ACTIVE contracts close to their end date show as EXPIRING (not stored).
@@ -100,4 +117,4 @@ function reminderDue(left, reminderDays) {
   return reached.length ? Math.min(...reached) : null;
 }
 
-module.exports = { dateOnly, key, dubaiToday, daysBetween, ppmDates, renewalPeriod, usageSummary, displayStatus, daysLeft, reminderDue };
+module.exports = { dateOnly, key, dubaiToday, daysBetween, ppmDates, renewalPeriod, usageSummary, overAllowance, displayStatus, daysLeft, reminderDue };

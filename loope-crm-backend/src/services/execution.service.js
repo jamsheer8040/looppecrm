@@ -7,22 +7,24 @@ const { validateOrderedIds } = require('../utils/orderedIds');
 
 const assertOrderAccess = (order, user) => {
   assertBranchAccess(order, user);
-  if (user.role === 'AGENT' && order.deal?.ownerId !== user.id) {
+  if (user.role === 'AGENT' && ![order.assignedToId, order.deal?.ownerId, order.quote?.createdById, order.quote?.assignedToId].includes(user.id)) {
     throw { message: 'Unauthorized access to this order', statusCode: 403 };
   }
 };
 
-const requireOrderAccess = async (orderId, user) => {
-  const order = await prisma.salesorder.findUnique({ where: { id: orderId }, include: { deal: { select: { ownerId: true } } } });
+const requireOrderAccess = async (orderId, user, { viewOnly = false } = {}) => {
+  const order = await prisma.salesorder.findUnique({ where: { id: orderId }, include: { deal: { select: { ownerId: true } }, quote: { select: { createdById: true, assignedToId: true } } } });
   if (!order) throw { message: 'Order not found', statusCode: 404 };
-  assertOrderAccess(order, user);
+  // Anyone in the branch may look at an unassigned order before taking it.
+  if (viewOnly && order.assignedToId === null) assertBranchAccess(order, user);
+  else assertOrderAccess(order, user);
   return order;
 };
 
 const requireStageAccess = async (stageId, orderId, user) => {
   const stage = await prisma.executionstage.findUnique({
     where: { id: stageId },
-    include: { salesorder: { include: { executionStages: true, deal: { select: { ownerId: true } } } } },
+    include: { salesorder: { include: { executionStages: true, deal: { select: { ownerId: true } }, quote: { select: { createdById: true, assignedToId: true } } } } },
   });
   if (!stage || stage.salesOrderId !== orderId) throw { message: 'Stage not found for this order', statusCode: 404 };
   assertOrderAccess(stage.salesorder, user);
@@ -33,7 +35,7 @@ const requireStageAccess = async (stageId, orderId, user) => {
  * Get Stages by Order
  */
 const getStagesByOrder = async (orderId, user) => {
-  await requireOrderAccess(orderId, user);
+  await requireOrderAccess(orderId, user, { viewOnly: true });
   return await prisma.executionstage.findMany({
     where: { salesOrderId: orderId },
     orderBy: { order: 'asc' },

@@ -1,6 +1,7 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { branchFilter, resolveActiveBranchId } = require('../utils/branchScope');
+const { loadMoney } = require('../utils/branchCurrency');
 
 /**
  * Get Sales Report Data
@@ -9,6 +10,7 @@ const getSalesReport = async (params, requestingUser, req = null) => {
   const { startDate, endDate } = params;
   const filter = branchFilter(requestingUser, req);
   const activeBranchId = resolveActiveBranchId(requestingUser, req);
+  const view = (await loadMoney(prisma)).view(activeBranchId); // all branches: in the company currency
 
   const where = {
     AND: [filter]
@@ -30,6 +32,7 @@ const getSalesReport = async (params, requestingUser, req = null) => {
       status: 'COMPLETED'
     },
     select: {
+      branchId: true,
       totalAmount: true,
       createdAt: true,
       orderNumber: true,
@@ -45,22 +48,24 @@ const getSalesReport = async (params, requestingUser, req = null) => {
     orderBy: { createdAt: 'desc' }
   });
 
-  const totalRevenue = orders.reduce((sum, order) => sum + Number(order.totalAmount), 0);
+  const totalRevenue = view.sum(orders, order => order.totalAmount);
   
   // Group by month for chart (last 6 months)
   const sixMonthsAgo = new Date();
   sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 5);
   sixMonthsAgo.setDate(1);
 
-  const monthlyRevenue = await prisma.$queryRaw`
+  const monthRows = await prisma.$queryRaw`
     SELECT 
+      branchId,
       DATE_FORMAT(createdAt, '%b') as month,
       SUM(totalAmount) as amount
     FROM salesorder
-    WHERE createdAt >= ${sixMonthsAgo} AND status = 'COMPLETED' AND branchId = ${activeBranchId}
-    GROUP BY month
+    WHERE createdAt >= ${sixMonthsAgo} AND status = 'COMPLETED' AND (${activeBranchId} = 'all' OR branchId = ${activeBranchId})
+    GROUP BY branchId, month
     ORDER BY MIN(createdAt)
   `;
+  const monthlyRevenue = [...new Set(monthRows.map(m => m.month))].map(month => ({ month, amount: view.sum(monthRows.filter(m => m.month === month), m => m.amount) }));
 
   const channelData = {};
   orders.forEach(order => {
@@ -71,12 +76,12 @@ const getSalesReport = async (params, requestingUser, req = null) => {
     else if (rawSource === 'WHATSAPP') channelName = 'Social';
     else if (rawSource === 'IMPORT') channelName = 'Referral';
     
-    channelData[channelName] = (channelData[channelName] || 0) + Number(order.totalAmount);
+    channelData[channelName] = (channelData[channelName] || 0) + view.amount(order.totalAmount, order.branchId);
   });
 
   const salesByChannel = Object.keys(channelData).map(channel => ({
     channel,
-    amount: channelData[channel],
+    amount: view.round(channelData[channel]),
     percentage: totalRevenue > 0 ? (channelData[channel] / totalRevenue) * 100 : 0
   })).sort((a, b) => b.amount - a.amount);
 
@@ -84,7 +89,7 @@ const getSalesReport = async (params, requestingUser, req = null) => {
     totalRevenue: Number(totalRevenue),
     orderCount: orders.length,
     recentSales: orders.slice(0, 10).map(o => ({ ...o, totalAmount: Number(o.totalAmount) })),
-    monthlyRevenue: monthlyRevenue.map(m => ({ ...m, amount: Number(m.amount) })),
+    monthlyRevenue,
     salesByChannel
   };
 };
